@@ -40,12 +40,12 @@ enum {
     P_FLEX_FLOW, P_JUSTIFY_CONTENT, P_FLEX, P_FLEX_GROW, P_FLEX_SHRINK, P_FLEX_BASIS, P_GAP,
     P_COLUMN_GAP, P_TOP, P_RIGHT, P_BOTTOM, P_LEFT, P_INSET, P_OPACITY, P_TRANSFORM,
     P_BORDER_RADIUS, P_RADIUS_TL, P_RADIUS_TR, P_RADIUS_BR, P_RADIUS_BL, P_BOX_SHADOW, P_FILL, P_STROKE, P_STROKE_WIDTH,
-    P_BACKGROUND_IMAGE, P_FILTER, P_TEXT_SHADOW, P_ROW_GAP, P_GRID_GAP, P_GRID_ROW_GAP, P_GRID_COLUMN_GAP, P_GRID_TEMPLATE_COLUMNS, P_GRID_COLUMN, P_OVERFLOW_Y, P_MAX_HEIGHT, P_COUNT,
+    P_BACKGROUND_IMAGE, P_FILTER, P_TEXT_SHADOW, P_ROW_GAP, P_GRID_GAP, P_GRID_ROW_GAP, P_GRID_COLUMN_GAP, P_GRID_TEMPLATE_COLUMNS, P_GRID_COLUMN, P_OVERFLOW_Y, P_MAX_HEIGHT, P_FONT_FAMILY, P_COUNT,
 };
 
 static const char *const prop_names[P_COUNT] = {
     [P_DISPLAY] = "display", [P_COLOR] = "color", [P_BACKGROUND] = "background",
-    [P_BACKGROUND_COLOR] = "background-color", [P_FONT] = "font", [P_FONT_WEIGHT] = "font-weight",
+    [P_BACKGROUND_COLOR] = "background-color", [P_FONT] = "font", [P_FONT_WEIGHT] = "font-weight", [P_FONT_FAMILY] = "font-family",
     [P_FONT_STYLE] = "font-style", [P_FONT_SIZE] = "font-size", [P_TEXT_ALIGN] = "text-align",
     [P_TEXT_DECORATION] = "text-decoration", [P_WHITE_SPACE] = "white-space",
     [P_LIST_STYLE] = "list-style", [P_LIST_STYLE_TYPE] = "list-style-type",
@@ -711,6 +711,8 @@ static const char ua_sheet[] =
     "i,em,cite,var,dfn{font-style:italic}"
     "a:link{color:#0645ad;text-decoration:underline}"
     "pre{white-space:pre;margin:1em 0}"
+    "pre,code,kbd,samp,tt{font-family:monospace;font-size:.8125em}"
+    "pre code,pre kbd,pre samp,pre tt{font-size:1em}"
     "center{text-align:center}th{text-align:center}"
     "hr{border-top:1px solid #a2a9b1;margin:.5em 0}"
     "small,sub,sup{font-size:smaller}"
@@ -1428,6 +1430,41 @@ static int word_is(const char *s, const char *w)
     return !is_ident(s[n]);
 }
 
+/* font-family: "Georgia, serif" -> FAM_SERIF. Bierzemy pierwsza nazwe z
+ * listy, ktora rozpoznajemy (jak przegladarka - pierwsza dostepna). */
+static int family_value(const char *v)
+{
+    static const char *const mono[] = { "mono", "courier", "consolas", "menlo", "monaco", 0 };
+    static const char *const serif[] = { "georgia", "times", "garamond", "cambria", "palatino",
+                                         "libertine", "baskerville", "antiqua", 0 };
+    static const char *const sans[] = { "sans", "arial", "helvetica", "verdana", "tahoma", "segoe",
+                                        "roboto", "system-ui", "apple", "inter", "calibri", "ubuntu", 0 };
+    char item[64];
+    while (*v) {
+        unsigned n = 0;
+        while (*v && *v != ',') {                         /* jedna nazwa, bez cudzyslowow */
+            if (*v != '"' && *v != '\'' && n + 1 < sizeof(item))
+                item[n++] = lower(*v);
+            v++;
+        }
+        item[n] = '\0';
+        if (*v == ',')
+            v++;
+        for (int i = 0; mono[i]; i++)
+            if (strstr_ci(item, mono[i]))
+                return FAM_MONO;
+        for (int i = 0; sans[i]; i++)
+            if (strstr_ci(item, sans[i]))
+                return FAM_SANS;
+        if (strstr_ci(item, "serif"))                     /* "serif" (ale nie "sans-serif" - wyzej) */
+            return FAM_SERIF;
+        for (int i = 0; serif[i]; i++)
+            if (strstr_ci(item, serif[i]))
+                return FAM_SERIF;
+    }
+    return FAM_SANS;
+}
+
 /* Kolejne "slowa" wartosci (np. "1px solid #ccc") */
 static const char *next_token(const char *s, char *out, unsigned size)
 {
@@ -1596,6 +1633,7 @@ static void apply(struct css_ctx *c, struct style *st, const struct style *paren
         switch (d->prop) {
         case P_COLOR: st->color = parent->color; break;
         case P_FONT_SIZE: st->font_px = parent->font_px; break;
+        case P_FONT_FAMILY: st->family = parent->family; break;
         case P_BACKGROUND: case P_BACKGROUND_COLOR: st->bg = parent->bg; st->has_bg = parent->has_bg; break;
         }
         return;
@@ -1654,6 +1692,9 @@ static void apply(struct css_ctx *c, struct style *st, const struct style *paren
         else if (word_is(v, "normal") || word_is(v, "lighter")) st->bold = 0;
         else if (v[0] >= '1' && v[0] <= '9') st->bold = v[0] >= '6';
         break;
+    case P_FONT_FAMILY:
+        st->family = (uint8_t)family_value(v);
+        break;
     case P_FONT_STYLE:
         st->italic = word_is(v, "italic") || word_is(v, "oblique");
         break;
@@ -1666,6 +1707,7 @@ static void apply(struct css_ctx *c, struct style *st, const struct style *paren
     case P_FONT: {                                        /* skrot: italic bold 14px/1.5 Arial */
         char tok[64];
         const char *p = v;
+        st->family = (uint8_t)family_value(v);
         while ((p = next_token(p, tok, sizeof(tok))) != 0) {
             if (strcmp(tok, "italic") == 0) st->italic = 1;
             else if (strcmp(tok, "bold") == 0 || (tok[0] >= '6' && tok[0] <= '9' && tok[1] == '0'))
@@ -2177,6 +2219,7 @@ static void init_style(struct style *st, const struct style *parent)
         st->font_px = parent->font_px;
         st->bold = parent->bold;
         st->italic = parent->italic;
+        st->family = parent->family;
         st->align = parent->align;
         st->list = parent->list;
         st->white_space = parent->white_space;
@@ -2192,18 +2235,7 @@ static void init_style(struct style *st, const struct style *parent)
 
 static void pick_font(struct style *st)
 {
-    if (st->font_px >= 24)
-        st->font = FONT_H1;
-    else if (st->font_px >= 18 && st->bold)
-        st->font = FONT_H2;
-    else if (st->font_px <= 12)
-        st->font = FONT_SMALL;
-    else if (st->bold)
-        st->font = FONT_BOLD;
-    else if (st->italic)
-        st->font = FONT_ITALIC;
-    else
-        st->font = FONT_REGULAR;
+    st->font = (uint8_t)font_pick(st->font_px, st->bold, st->italic, st->family);   /* rozmiar i styl z CSS */
 }
 
 /* Deklaracje z atrybutu style="" (i stare atrybuty HTML: bgcolor, align, width) */

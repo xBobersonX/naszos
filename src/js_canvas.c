@@ -1430,19 +1430,7 @@ NATIVE(x_set_font)
         return jv_undef();                           /* bez rozmiaru - zly zapis, spec: ignorujemy */
     c->st.font = argv[0].u.s;
     c->st.font_px = px;
-    if (bold)
-        c->st.face = FONT_BOLD;
-    else if (italic)
-        c->st.face = FONT_ITALIC;
-    else {
-        static const int faces[] = { FONT_SMALL, FONT_REGULAR, FONT_H2, FONT_H1 };
-        c->st.face = FONT_H1;
-        for (int i = 0; i < 4; i++)                  /* najmniejsza czcionka nie mniejsza niz trzeba */
-            if (face_em(faces[i]) >= px * 0.95) {
-                c->st.face = faces[i];
-                break;
-            }
-    }
+    c->st.face = font_pick((int)(px + 0.5), bold, italic, FAM_SANS);   /* najblizszy rozmiar i styl */
     return jv_undef();
 }
 
@@ -1928,7 +1916,7 @@ static double text_width_face(int face, const jstr *t)
             cp = ' ';
         const struct font_glyph *g = font_glyph(face, cp);
         if (g)
-            w += g->adv;
+            w += g->adv16 / 16.0;
     }
     return w;
 }
@@ -1971,7 +1959,6 @@ static void draw_text(js_rt *rt, struct c2d *c, struct dom_canvas *cv, jstr *t, 
         build_lut(c, p->grad);
     }
     const uint8_t *mask = cur_mask(c);
-    const struct font_face *ff = &font_faces[face];
     double pen = 0;
     for (uint32_t i = 0; i < t->len; i++) {
         uint32_t cp = t->c[i];
@@ -1984,7 +1971,8 @@ static void draw_text(js_rt *rt, struct c2d *c, struct dom_canvas *cv, jstr *t, 
         const struct font_glyph *g = font_glyph(face, cp);
         if (!g)
             continue;
-        if (g->w && g->h) {
+        const uint8_t *al8 = g->w && g->h ? font_glyph_alpha(face, g) : 0;
+        if (al8) {
             /* bitmapa znaku: od (gx, gy) w ukladzie czcionki, linia bazowa na y = 0 */
             double gx = pen + g->xoff, gy = (double)g->yoff - asc;
             double cx[4] = { gx, gx + g->w, gx + g->w, gx }, cy[4] = { gy, gy, gy + g->h, gy + g->h };
@@ -1997,7 +1985,6 @@ static void draw_text(js_rt *rt, struct c2d *c, struct dom_canvas *cv, jstr *t, 
             }
             int ix0 = ifloor(dmax(0, bx0 - 1)), iy0 = ifloor(dmax(0, by0 - 1));
             int ix1 = ifloor(dmin(c->w - 1, bx1 + 1)), iy1 = ifloor(dmin(c->h - 1, by1 + 1));
-            const uint8_t *al8 = ff->alpha + g->off;
             for (int py = iy0; py <= iy1; py++) {
                 uint32_t *row = cv->px + (size_t)py * (size_t)c->w;
                 for (int px = ix0; px <= ix1; px++) {
@@ -2032,7 +2019,7 @@ static void draw_text(js_rt *rt, struct c2d *c, struct dom_canvas *cv, jstr *t, 
                 }
             }
         }
-        pen += g->adv;
+        pen += g->adv16 / 16.0;
         js_step(rt);
     }
     changed(rt);

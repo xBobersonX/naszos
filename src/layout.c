@@ -360,7 +360,6 @@ static void flow_text(struct flow *f, const struct dom_node *n)
     const char *s = n->text, *end = n->text + n->text_len;
     if (st->white_space == WS_PRE) {                    /* <pre>: linie jak w pliku */
         struct style mono = *st;
-        mono.font = FONT_MONO;
         while (s < end) {
             const char *e = s;
             while (e < end && *e != '\n')

@@ -50,6 +50,7 @@ struct style {
     uint8_t display, floating, clear, align, list, white_space;
     uint8_t bold, italic, underline, hidden, overflow, out_of_flow;
     uint8_t font;                        /* FONT_* - dobrana czcionka */
+    uint8_t family;                      /* FAM_* - rodzina z font-family */
     uint8_t border_box;                  /* box-sizing: border-box - szerokosc razem z ramka */
     uint8_t has_bg;
     int16_t font_px;                     /* rozmiar czcionki w pikselach */

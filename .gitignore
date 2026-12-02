@@ -7,3 +7,4 @@ build/
 
 # Obrazy dyskow
 *.img
+.venv/
