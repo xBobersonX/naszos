@@ -41,6 +41,7 @@
 #include "paintgrp.h"
 #include "js.h"
 #include "io.h"
+#include "timer.h"
 
 #define TOOLBAR_H   38
 #define STATUS_H    22
@@ -226,6 +227,30 @@ struct job {
     char alert[300];             /* alert() w trakcie ladowania - pokazemy po zaladowaniu */
     char nav[URL_MAX];           /* location.href = ... w trakcie ladowania */
     char js_error[200];
+    uint32_t t0;                 /* poczatek ladowania (ms) - do pomiarow w logu debugcon */
+    struct scrjob *sj;           /* skrypty <script src> pobierane z wyprzedzeniem */
+};
+
+/* Skrypty strony pobierane z wyprzedzeniem: zanim parser dojdzie do </script>,
+ * watki pomocnicze juz sciagaja kolejne pliki (w kolejnosci dokumentu), a zadanie
+ * strony w tym czasie wykonuje JavaScript. Uruchamianie zostaje w kolejnosci
+ * dokumentu - zadanie strony tylko odbiera gotowy plik zamiast pobierac go samo.
+ * Siec (net.c) ma jedno polaczenie TCP naraz (net_lock), wiec wiecej watkow nie
+ * pobierze szybciej - zysk to pobieranie w czasie, gdy dziala JS. */
+#define SCR_THREADS 2
+#define SCR_MAX     64
+struct scrjob {
+    int n;
+    char *urls[SCR_MAX];
+    char *body[SCR_MAX];
+    unsigned len[SCR_MAX];
+    volatile uint8_t state[SCR_MAX];  /* 0 = czeka, 1 = pobierany, 2 = gotowy, 3 = blad, 4 = zabrany */
+    volatile int next;           /* nastepny skrypt do wziecia (atomowo) */
+    volatile int running;        /* tyle watkow jeszcze pracuje */
+    struct console *con;         /* wspolna dla watkow (closed = przerwij) */
+    volatile int done;           /* wszystkie watki skonczyly */
+    volatile int orphan;         /* zadanie strony juz nie czeka - ostatni watek sprzata */
+    volatile int urgent;         /* zadanie strony samo pobiera skrypt (dodany przez JS) i na niego czeka */
 };
 
 /* Obrazki strony pobiera osobne zadanie (paczka) - kilka watkow naraz, zeby strona
@@ -1584,6 +1609,241 @@ static void job_navigate(void *ctx, const char *url)
     ksnprintf(j->nav, sizeof(j->nav), "%s", url);
 }
 
+/* ---------- pobieranie skryptow z wyprzedzeniem ---------- */
+
+static void scrjob_free(struct scrjob *sj)
+{
+    for (int i = 0; i < sj->n; i++) {
+        kfree(sj->urls[i]);
+        kfree(sj->body[i]);
+    }
+    kfree(sj);
+}
+
+/* Jeden skrypt: pobranie i kopia z zerem na koncu (tak jak oczekuje job_fetch) */
+static void scr_fetch_one(struct scrjob *sj, int i)
+{
+    struct http_response r;
+    sj->state[i] = 1;
+    char *copy = 0;
+    if (http_get(sj->urls[i], &r, 0, 0) == 0) {
+        if (r.status == 200 && (copy = kmalloc(r.body_len + 1))) {
+            memcpy(copy, r.body, r.body_len);
+            copy[r.body_len] = '\0';
+            sj->len[i] = r.body_len;
+        }
+        http_free(&r);
+    }
+    sj->body[i] = copy;
+    sj->state[i] = copy ? 2 : 3;
+}
+
+static void scr_thread(void *arg)
+{
+    struct scrjob *sj = arg;
+    while (!sj->con->closed) {
+        while (sj->urgent && !sj->con->closed)
+            cpu_idle();                              /* pierwszenstwo dla tego, na co strona czeka */
+        int k = __atomic_fetch_add(&sj->next, 1, __ATOMIC_SEQ_CST);
+        if (k >= sj->n)
+            break;
+        scr_fetch_one(sj, k);
+    }
+    if (__atomic_sub_fetch(&sj->running, 1, __ATOMIC_SEQ_CST) > 0)
+        return;                                      /* inne watki jeszcze pracuja */
+    sj->done = 1;                                    /* ostatni watek */
+    if (sj->orphan) {                                /* strona juz nie czeka - sprzatamy sami */
+        console_destroy(sj->con);
+        scrjob_free(sj);
+    }
+}
+
+/* Czy w h[i..] jest tekst 'w' (male litery; bez rozrozniania wielkosci liter) */
+static int ci_at(const char *h, unsigned len, unsigned i, const char *w)
+{
+    for (; *w; w++, i++) {
+        char c = i < len ? h[i] : 0;
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c + 32);
+        if (c != *w)
+            return 0;
+    }
+    return 1;
+}
+
+/* Przesuwa sie do najblizszego tekstu 'w' (np. "</script") */
+static unsigned skip_to(const char *h, unsigned len, unsigned i, const char *w)
+{
+    while (i < len && !ci_at(h, len, i, w))
+        i++;
+    return i;
+}
+
+static int is_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
+
+/* Szuka w surowym HTML znacznikow <script src=...> (te, ktore parser wykona -
+ * bez type albo z type JavaScriptu) i dopisuje ich pelne adresy do listy */
+static void scr_scan(struct scrjob *sj, const char *h, unsigned len, const char *base)
+{
+    unsigned i = 0;
+    while (i < len && sj->n < SCR_MAX) {
+        if (h[i] != '<') {
+            i++;
+            continue;
+        }
+        if (ci_at(h, len, i, "<!--")) {
+            i = skip_to(h, len, i + 4, "-->");
+            continue;
+        }
+        if (ci_at(h, len, i, "<noscript")) {         /* tresc tych znacznikow to nie HTML */
+            i = skip_to(h, len, i + 2, "</noscript");
+            continue;
+        }
+        if (ci_at(h, len, i, "<style")) {
+            i = skip_to(h, len, i + 2, "</style");
+            continue;
+        }
+        if (ci_at(h, len, i, "<textarea")) {
+            i = skip_to(h, len, i + 2, "</textarea");
+            continue;
+        }
+        if (!ci_at(h, len, i, "<script") || (i + 7 < len && !is_space(h[i + 7]) && h[i + 7] != '>')) {
+            i++;
+            continue;
+        }
+        /* atrybuty do '>': nazwa=wartosc (w cudzyslowie albo bez) */
+        char src[URL_MAX], type[64];
+        src[0] = type[0] = '\0';
+        i += 7;
+        while (i < len && h[i] != '>') {
+            if (is_space(h[i]) || h[i] == '/') {
+                i++;
+                continue;
+            }
+            unsigned ns = i;
+            while (i < len && h[i] != '=' && h[i] != '>' && !is_space(h[i]))
+                i++;
+            unsigned nl = i - ns;
+            char *dst = nl == 3 && ci_at(h, len, ns, "src") ? src : nl == 4 && ci_at(h, len, ns, "type") ? type : 0;
+            unsigned cap = dst == src ? sizeof(src) : sizeof(type);
+            while (i < len && is_space(h[i]))
+                i++;
+            if (i >= len || h[i] != '=')
+                continue;
+            i++;
+            while (i < len && is_space(h[i]))
+                i++;
+            char q = (i < len && (h[i] == '"' || h[i] == '\'')) ? h[i++] : 0;
+            unsigned vs = i;
+            while (i < len && (q ? h[i] != q : (!is_space(h[i]) && h[i] != '>')))
+                i++;
+            unsigned vl = i - vs;
+            if (q && i < len)
+                i++;
+            if (dst && vl < cap) {
+                unsigned o = 0;
+                for (unsigned k = 0; k < vl; k++) {          /* &amp; w adresie */
+                    dst[o++] = h[vs + k];
+                    if (h[vs + k] == '&' && ci_at(h, len, vs + k, "&amp;"))
+                        k += 4;
+                }
+                dst[o] = '\0';
+            }
+        }
+        i = skip_to(h, len, i, "</script");
+        if (!src[0] || (type[0] && !strstr_ci(type, "javascript") && !strstr_ci(type, "ecmascript")))
+            continue;
+        char abs[URL_MAX];
+        if (!url_resolve(base, src, abs, sizeof(abs)) || !str_starts_ci(abs, "http"))
+            continue;
+        int dup = 0;
+        for (int k = 0; k < sj->n; k++)
+            if (strcmp(sj->urls[k], abs) == 0)
+                dup = 1;
+        if (dup)
+            continue;
+        char *u = kmalloc(strlen(abs) + 1);
+        if (!u)
+            break;
+        strcpy(u, abs);
+        sj->urls[sj->n++] = u;
+    }
+}
+
+/* Start pobierania z wyprzedzeniem (zadanie strony, zaraz po pobraniu HTML) */
+static void scr_start(struct job *j, const char *html, unsigned len, const char *base)
+{
+    struct scrjob *sj = kzalloc(sizeof(*sj));
+    if (!sj)
+        return;
+    scr_scan(sj, html, len, base);
+    if (sj->n < 2 || !(sj->con = console_create(8, 2))) {   /* jeden skrypt - nie ma czego wyprzedzac */
+        scrjob_free(sj);
+        return;
+    }
+    int nt = sj->n < SCR_THREADS ? sj->n : SCR_THREADS;
+    sj->running = nt;
+    int started = 0;
+    for (int t = 0; t < nt; t++)
+        if (thread_create(scr_thread, sj, sj->con) >= 0)
+            started++;
+    if (!started) {
+        console_destroy(sj->con);
+        scrjob_free(sj);
+        return;
+    }
+    /* watki dzialaja na zmiane, wiec zaden jeszcze nie ruszyl */
+    __atomic_sub_fetch(&sj->running, nt - started, __ATOMIC_SEQ_CST);
+    j->sj = sj;
+}
+
+/* Koniec ladowania (albo przerwanie): niepobrane skrypty juz niepotrzebne.
+ * Pamiec zwalnia ostatni watek, jesli jeszcze pracuje. */
+static void scr_release(struct job *j)
+{
+    struct scrjob *sj = j->sj;
+    if (!sj)
+        return;
+    j->sj = 0;
+    sj->con->closed = 1;                             /* siec przerwie czekanie */
+    if (sj->done) {
+        console_destroy(sj->con);
+        scrjob_free(sj);
+    } else {
+        /* przelaczenie watkow tylko przy oddaniu procesora - miedzy sprawdzeniem
+         * 'done' a ustawieniem 'orphan' zaden watek sie nie wcisnie */
+        sj->orphan = 1;
+    }
+}
+
+/* Gotowy plik z listy wyprzedzajacej (czekamy, jesli jeszcze sie pobiera).
+ * 1 = mamy tresc, 0 = adresu nie ma na liscie albo blad - trzeba pobrac samemu */
+static int scr_take(struct job *j, const char *url, char **body, unsigned *len)
+{
+    struct scrjob *sj = j->sj;
+    if (!sj)
+        return 0;
+    for (int i = 0; i < sj->n; i++) {
+        if (sj->state[i] == 4 || strcmp(sj->urls[i], url) != 0)
+            continue;
+        uint32_t t0 = timer_uptime_ms();
+        while (sj->state[i] < 2 && !sj->con->closed && !(j->con && j->con->closed))
+            cpu_idle();                              /* watek pomocniczy jeszcze pobiera */
+        char msg[URL_MAX + 80];
+        ksnprintf(msg, sizeof(msg), "t=%u ms: czekanie %u ms, %u B (z wyprzedzeniem): %s", t0 - j->t0,
+                  timer_uptime_ms() - t0, sj->state[i] == 2 ? sj->len[i] : 0, url);
+        debug_log("[pobrany skrypt] ", msg);
+        if (sj->state[i] != 2)
+            return 0;
+        *body = sj->body[i];
+        *len = sj->len[i];
+        sj->body[i] = 0;
+        sj->state[i] = 4;
+        return 1;
+    }
+    return 0;
+}
+
 /* Skrypt z src= (w trakcie ladowania strony) */
 static int job_fetch(void *ctx, const char *url, char **body, unsigned *len)
 {
@@ -1592,7 +1852,21 @@ static int job_fetch(void *ctx, const char *url, char **body, unsigned *len)
     char msg[160];
     ksnprintf(msg, sizeof(msg), "Pobieram skrypt %s...", url);
     job_progress(j, msg);
-    if (http_get(url, &r, 0, 0) != 0)
+    if (scr_take(j, url, body, len)) {
+        ksnprintf(msg, sizeof(msg), "JavaScript: uruchamiam %s...", url);
+        job_progress(j, msg);
+        return 0;
+    }
+    uint32_t t0 = timer_uptime_ms();
+    if (j->sj)
+        j->sj->urgent = 1;
+    int err = http_get(url, &r, 0, 0);
+    if (j->sj)
+        j->sj->urgent = 0;
+    ksnprintf(msg, sizeof(msg), "t=%u ms: %u ms, %u B: %s", t0 - j->t0, timer_uptime_ms() - t0,
+              err ? 0 : r.body_len, url);
+    debug_log("[pobrany skrypt] ", msg);
+    if (err)
         return -1;
     if (r.status != 200) {
         http_free(&r);
@@ -1608,6 +1882,8 @@ static int job_fetch(void *ctx, const char *url, char **body, unsigned *len)
     *body = copy;
     *len = r.body_len;
     http_free(&r);
+    ksnprintf(msg, sizeof(msg), "JavaScript: uruchamiam %s...", url);
+    job_progress(j, msg);
     return 0;
 }
 
@@ -1635,7 +1911,10 @@ static void job_script(void *ctx, struct dom_doc *d, struct dom_node *script)
     if (j->con)
         job_progress(j, msg);
     ksnprintf(name, sizeof(name), "skrypt %d", j->nscripts);
+    uint32_t t0 = timer_uptime_ms();
     js_run_script(j->js, script, name);
+    ksnprintf(msg, sizeof(msg), "t=%u ms: %s: %u ms (z pobieraniem)", t0 - j->t0, name, timer_uptime_ms() - t0);
+    debug_log("[wykonany skrypt] ", msg);
 }
 
 static void job_host(struct job *j)
@@ -1672,22 +1951,38 @@ static void job_release(struct job *j)
     j->css = 0;
 }
 
+/* Etap ladowania strony do logu debugcon (czas od poczatku) */
+static void job_mark(struct job *j, const char *what)
+{
+    char msg[80];
+    ksnprintf(msg, sizeof(msg), "t=%u ms: %s", timer_uptime_ms() - j->t0, what);
+    debug_log("[ladowanie] ", msg);
+}
+
 static void job_thread(void *arg)
 {
     struct job *j = arg;
+    j->t0 = timer_uptime_ms();
     j->err = http_get(j->url, &j->resp, job_progress, j);
+    job_mark(j, "HTML pobrany");
     if (!j->err) {
         int is_html = !j->resp.content_type[0] || str_starts_ci(j->resp.content_type, "text/html");
         job_host(j);
+        if (is_html)
+            scr_start(j, j->resp.body, j->resp.body_len, j->resp.url);
         j->dom = dom_parse_scripts(j->resp.body, j->resp.body_len, is_html,
                                    html_charset(j->resp.content_type, j->resp.body, j->resp.body_len),
                                    is_html ? job_script : 0, j);
         http_free(&j->resp);                              /* adres (resp.url) zostaje */
+        scr_release(j);                                   /* parser skonczyl - reszta niepotrzebna */
+        job_mark(j, "HTML przeczytany, skrypty wykonane");
         if (!j->dom) {
             j->err = HTTP_ENOMEM;
         } else {
             j->css = style_page(j, j->dom, j->resp.url);
+            job_mark(j, "style policzone");
             job_loaded(j);
+            job_mark(j, "zdarzenie load gotowe");
         }
     }
     j->done = 1;
