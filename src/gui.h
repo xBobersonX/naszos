@@ -76,6 +76,7 @@ uint32_t gui_accent_dark(void);
 /* Programy w oknach */
 void app_open_settings(void);
 void app_open_about(void);
+void app_open_accounts(void);        /* src/accounts.c - okno "Konta" */
 void app_open_calendar(void);
 void app_open_files(void);
 void app_open_snake(void);

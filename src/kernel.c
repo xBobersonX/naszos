@@ -16,6 +16,7 @@
 #include "process.h"
 #include "speaker.h"
 #include "gui.h"
+#include "users.h"
 #include "rtc.h"
 #include "mouse.h"
 #include "thread.h"
@@ -210,6 +211,7 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
         fs_seed();
     }
 
+    users_load();                       /* konta z /etc/users */
     int programs = process_import_modules(mbi);
     if (programs > 0) {
         storage_sync_if_dirty();

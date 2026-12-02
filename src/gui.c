@@ -19,6 +19,8 @@
 #include "shell.h"
 #include "thread.h"
 #include "kernel.h"
+#include "login.h"
+#include "users.h"
 
 #define TASKBAR_H   40
 #define MAX_WINDOWS 8
@@ -41,6 +43,7 @@ static int count;
 
 static struct rect dirty;
 static int quit;
+static int logout;                   /* wybrano "Wyloguj" - wracamy do ekranu logowania */
 static int menu_open, menu_hover = -1;
 static int selected_icon = -1;
 
@@ -547,11 +550,11 @@ static void draw_taskbar(void)
     text_centered(clock, date, 0x9CA3AF);
 }
 
-enum { MENU_TERMINAL, MENU_BROWSER, MENU_FILES, MENU_CALENDAR, MENU_SNAKE, MENU_PIANO, MENU_SETTINGS, MENU_ABOUT,
-       MENU_SEPARATOR, MENU_TEXT_MODE, MENU_REBOOT, MENU_SHUTDOWN, MENU_COUNT };
+enum { MENU_TERMINAL, MENU_BROWSER, MENU_FILES, MENU_CALENDAR, MENU_SNAKE, MENU_PIANO, MENU_SETTINGS, MENU_ACCOUNTS, MENU_ABOUT,
+       MENU_SEPARATOR, MENU_LOGOUT, MENU_TEXT_MODE, MENU_REBOOT, MENU_SHUTDOWN, MENU_COUNT };
 static const char *const menu_names[MENU_COUNT] = {
-    "Terminal", "Przegladarka", "Pliki", "Kalendarz", "Snake", "Pianino", "Ustawienia", "O systemie", "",
-    "Tryb tekstowy", "Uruchom ponownie", "Wylacz komputer",
+    "Terminal", "Przegladarka", "Pliki", "Kalendarz", "Snake", "Pianino", "Ustawienia", "Konta", "O systemie", "",
+    "Wyloguj", "Tryb tekstowy", "Uruchom ponownie", "Wylacz komputer",
 };
 #define MENU_W        240
 #define MENU_HEADER_H 40
@@ -580,7 +583,9 @@ static void draw_menu(void)
     gfx_fill(m.x, m.y, m.w, m.h, 0x1F2937);
     gfx_frame(m.x, m.y, m.w, m.h, 0x4B5563);
     gfx_gradient(m.x + 1, m.y + 1, m.w - 2, MENU_HEADER_H - 2, gui_accent_color(), gui_accent_dark());
-    text_shadow(m.x + 14, m.y + 12, OS_NAME " v" OS_VERSION, 0xFFFFFF);
+    char head[48];
+    ksnprintf(head, sizeof(head), "%s - %s", OS_NAME, user_current()[0] ? user_current() : "konsola");
+    text_shadow(m.x + 14, m.y + 12, head, 0xFFFFFF);
 
     for (int i = 0; i < MENU_COUNT; i++) {
         int y = m.y + MENU_HEADER_H + i * MENU_ITEM_H;
@@ -631,7 +636,9 @@ static void menu_action(int item)
     case MENU_SNAKE:     launch(ICON_SNAKE); break;
     case MENU_PIANO:     launch(ICON_PIANO); break;
     case MENU_SETTINGS:  launch(ICON_SETTINGS); break;
+    case MENU_ACCOUNTS:  app_open_accounts(); break;
     case MENU_ABOUT:     launch(ICON_ABOUT); break;
+    case MENU_LOGOUT:    logout = 1; break;
     case MENU_TEXT_MODE: quit = 1; break;
     case MENU_REBOOT:    gfx_end(); system_reboot();
     case MENU_SHUTDOWN:  gfx_end(); system_shutdown();
@@ -962,6 +969,8 @@ int gui_run(void)
     W = gfx_width();
     H = gfx_height();
     gui_settings_load();
+    if (!user_current()[0])
+        login_run();                        /* najpierw ekran logowania */
     render_background();
     invalidate_all();
 
@@ -979,7 +988,25 @@ int gui_run(void)
     int mx, my, last_mx = -1, last_my = -1;
     uint32_t last_clock = (uint32_t)-1;
 
+    logout = 0;
     while (!quit) {
+        if (logout) {                       /* wylogowanie: zamykamy okna i wracamy do logowania */
+            logout = 0;
+            for (int i = MAX_WINDOWS - 1; i >= 0; i--)
+                if (windows[i].used)
+                    gui_close(&windows[i]);
+            user_logout();
+            login_run();
+            gui_settings_load();
+            render_background();
+            set_menu(0);
+            selected_icon = -1;
+            dragging = 0;
+            capture = 0;
+            buttons = 0;
+            last_mx = last_my = -1;
+            invalidate_all();
+        }
         while (mouse_poll_event(&ev)) {
             if ((ev.buttons & MOUSE_LEFT) && !(buttons & MOUSE_LEFT))
                 on_press(ev.x, ev.y);

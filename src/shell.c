@@ -12,6 +12,7 @@
 #include "pmm.h"
 #include "heap.h"
 #include "fs.h"
+#include "users.h"
 #include "shell_fs.h"
 #include "shell_net.h"
 #include "shell_media.h"
@@ -712,6 +713,11 @@ void shell_run(void)
 void shell_terminal(void *arg)
 {
     (void)arg;
+    char home[FS_PATH_MAX];
+    struct fs_node *hn;
+    user_home(home, sizeof(home));
+    if (fs_lookup(fs_root(), home, &hn) == FS_OK && hn->is_dir)
+        con_cur->cwd = hn;               /* terminal zaczyna w folderze domowym */
     vga_set_color(VGA_LIGHT_CYAN, VGA_BLACK);
     vga_write(OS_NAME " v" OS_VERSION " - terminal\n");
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);

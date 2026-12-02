@@ -17,6 +17,7 @@
 #include "speaker.h"
 #include "process.h"
 #include "mouse.h"
+#include "users.h"
 
 #define TEXT_DARK   0x111827
 #define TEXT_MUTED  0x6B7280
@@ -956,6 +957,11 @@ void app_open_files(void)
     if (!fl)
         return;
     fl->dir = fs_root();
+    char home[FS_PATH_MAX];
+    struct fs_node *hn;
+    user_home(home, sizeof(home));
+    if (fs_lookup(fs_root(), home, &hn) == FS_OK && hn->is_dir)
+        fl->dir = hn;                     /* Pliki zaczynaja w folderze domowym */
     if (!gui_open(&files_app, "Pliki - /", 460, 380, fl))
         kfree(fl);
 }
