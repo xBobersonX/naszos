@@ -18,9 +18,10 @@
 #include "process.h"
 #include "mouse.h"
 #include "users.h"
+#include "theme.h"
 
-#define TEXT_DARK   0x111827
-#define TEXT_MUTED  0x6B7280
+#define TEXT_DARK   (theme->text)
+#define TEXT_MUTED  (theme->text_dim)
 #define ACCENT      gui_accent_color()
 #define LINE_H      18
 
@@ -33,9 +34,7 @@ static struct rect centered(struct rect c, int w, int h)
 
 static void button(struct rect r, const char *label)
 {
-    gfx_gradient(r.x, r.y, r.w, r.h, 0xFFFFFF, 0xD1D5DB);
-    gfx_frame(r.x, r.y, r.w, r.h, 0x6B7280);
-    gfx_text(r.x + (r.w - gfx_text_width(label)) / 2, r.y + (r.h - 16) / 2, label, TEXT_DARK);
+    theme_push(r, label, PUSH_NORMAL);
 }
 
 static void free_state(struct window *w)
@@ -88,48 +87,45 @@ static void settings_draw(struct window *w, struct rect c)
     struct gui_settings *st = gui_get_settings();
     struct rect a = centered(c, SET_W, SET_H);
 
-    gfx_text_scaled(a.x + 20, a.y + 14, "Wyglad pulpitu", TEXT_DARK, 2);
-    gfx_text(a.x + 20, a.y + 60, "Tapeta", TEXT_MUTED);
+    theme_text(FONT_H1, a.x + 20, a.y + 14, "Wygląd pulpitu", TEXT_DARK);
+    ui_text(a.x + 20, a.y + 60, "Tapeta", TEXT_MUTED);
     for (int i = 0; i < GUI_WALLPAPERS; i++) {
         struct rect t = tile_rect(a, i);
         const struct wallpaper *wp = &gui_wallpapers[i];
-        gfx_gradient(t.x, t.y, t.w, t.h, wp->top, wp->bottom);
-        gfx_fill(t.x, t.y + t.h - 8, t.w, 8, 0x111827);            /* miniaturka paska zadan */
-        gfx_fill(t.x + 44, t.y + 14, 72, 38, 0xF3F4F6);            /* i okna */
-        gfx_fill(t.x + 44, t.y + 14, 72, 8, gui_accent_color());
+        wallpaper_preview(i, t);
+        struct rect bar = { t.x, t.y + t.h - 8, t.w, 8 }, win = { t.x + 44, t.y + 14, 72, 10 };
+        theme_fill(bar, 0, &theme->taskbar, theme_accent(1));      /* miniaturka paska zadan */
+        gfx_fill(t.x, bar.y, 20, 8, theme->start.light);
+        gfx_fill(t.x + 44, t.y + 14, 72, 38, theme->window_bg);    /* i okna */
+        theme_fill(win, 0, &theme->title, theme_accent(1));
         if (i == st->wallpaper)
             selection_frame(t);
-        gfx_text(t.x + (t.w - gfx_text_width(wp->name)) / 2, t.y + t.h + 6, wp->name, TEXT_DARK);
+        ui_text(t.x + (t.w - ui_text_width(wp->name)) / 2, t.y + t.h + 6, wp->name, TEXT_DARK);
     }
 
-    gfx_text(a.x + 20, a.y + 294, "Kolor okien", TEXT_MUTED);
+    ui_text(a.x + 20, a.y + 294, "Kolor okien", TEXT_MUTED);
     for (int i = 0; i < GUI_ACCENTS; i++) {
         struct rect r = swatch_rect(a, i);
-        gfx_gradient(r.x, r.y, r.w, r.h, gui_accents[i].light, gui_accents[i].dark);
+        static const int16_t rr[4] = { 6, 6, 6, 6 };
+        struct theme_pair pair = { gui_accents[i].light, gui_accents[i].dark };
+        theme_fill(r, i == st->accent ? 0 : rr, &theme->title, pair);
         if (i == st->accent)
             selection_frame(r);
-        gfx_text(r.x + (r.w - gfx_text_width(gui_accents[i].name)) / 2, r.y + r.h + 6,
+        ui_text(r.x + (r.w - ui_text_width(gui_accents[i].name)) / 2, r.y + r.h + 6,
                  gui_accents[i].name, TEXT_DARK);
     }
 
-    const char *labels[3] = { "Napis NaszOS na tapecie", "Sekundy w zegarze na pasku zadan",
-                              "Dzwieki (glosniczek PC)" };
+    const char *labels[3] = { "Napis NaszOS na tapecie", "Sekundy w zegarze na pasku zadań",
+                              "Dźwięki (głośniczek PC)" };
     int values[3] = { st->watermark, st->seconds, st->sound };
     for (int i = 0; i < 3; i++) {
         struct rect r = check_rect(a, i);
-        gfx_fill(r.x, r.y + 2, 16, 16, 0xFFFFFF);
-        gfx_frame(r.x, r.y + 2, 16, 16, 0x6B7280);
-        if (values[i]) {                                            /* "ptaszek" */
-            gfx_fill(r.x + 3, r.y + 5, 10, 10, gui_accent_color());
-            gfx_fill(r.x + 5, r.y + 9, 2, 3, 0xFFFFFF);
-            gfx_fill(r.x + 7, r.y + 10, 2, 2, 0xFFFFFF);
-            gfx_fill(r.x + 9, r.y + 7, 2, 3, 0xFFFFFF);
-        }
-        gfx_text(r.x + 26, r.y + 2, labels[i], TEXT_DARK);
+        theme_check(r.x, r.y + 2, values[i]);
+        ui_text(r.x + 26, r.y + 2, labels[i], TEXT_DARK);
     }
 
-    gfx_text(a.x + 20, a.y + 470, "Zmiany zapisuja sie od razu na dysku.", TEXT_MUTED);
-    button(defaults_rect(a), "Domyslne");
+    ui_text(a.x + 20, a.y + 470, "Zmiany zapisują się od razu na dysku.", TEXT_MUTED);
+    button(defaults_rect(a), "Domyślne");
 }
 
 static void settings_click(struct window *w, int x, int y, int dbl)
@@ -183,7 +179,7 @@ static void settings_click(struct window *w, int x, int y, int dbl)
 }
 
 static const struct app settings_app = {
-    .draw = settings_draw, .click = settings_click, .min_w = SET_W, .min_h = SET_H,
+    .draw = settings_draw, .click = settings_click, .icon = ICON_SETTINGS, .min_w = SET_W, .min_h = SET_H,
 };
 
 void app_open_settings(void)
@@ -206,22 +202,30 @@ static void about_draw(struct window *w, struct rect c)
     uint32_t s = timer_uptime_ms() / 1000;
     uint32_t total = pmm_total_frames() * 4 / 1024, free = (pmm_total_frames() - pmm_used_frames()) * 4 / 1024;
 
-    gfx_text_scaled(x, y, OS_NAME, ACCENT, 3);
-    gfx_text(x + gfx_text_width(OS_NAME) * 3 + 12, y + 26, "wersja " OS_VERSION, TEXT_MUTED);
+    theme_logo(x, y - 4, 48);
+    int big = font_pick(32, 1, 0, FAM_SANS);
+    theme_text(big, x + 60, y, OS_NAME, gui_accent_dark());
+    ui_text(x + 72 + theme_text_width(big, OS_NAME), y + 14, "wersja " OS_VERSION, TEXT_MUTED);
     y += 64;
     gfx_fill(c.x + 16, y - 10, c.w - 32, 1, 0xD1D5DB);
 
-    ksnprintf(line, sizeof(line), "Ekran:       %ux%u pikseli", sw, sh);
-    gfx_text(x, y, line, TEXT_DARK);
-    ksnprintf(line, sizeof(line), "Pamiec RAM:  %u MiB (wolne %u MiB)", total, free);
-    gfx_text(x, y += LINE_H + 4, line, TEXT_DARK);
-    ksnprintf(line, sizeof(line), "Czas pracy:  %u h %02u min %02u s", s / 3600, s / 60 % 60, s % 60);
-    gfx_text(x, y += LINE_H + 4, line, TEXT_DARK);
-    gfx_text(x, y += LINE_H + 4, "Procesor:    x86-64, tryb 64-bitowy", TEXT_DARK);
-    gfx_text(x, y += LINE_H + 4, "Napisany w:  C i asemblerze", TEXT_DARK);
+    ksnprintf(line, sizeof(line), "%ux%u pikseli", sw, sh);
+    ui_text(x, y, "Ekran:", TEXT_MUTED);
+    ui_text(x + 110, y, line, TEXT_DARK);
+    ksnprintf(line, sizeof(line), "%u MiB (wolne %u MiB)", total, free);
+    ui_text(x, y += LINE_H + 4, "Pamięć RAM:", TEXT_MUTED);
+    ui_text(x + 110, y, line, TEXT_DARK);
+    ksnprintf(line, sizeof(line), "%u h %02u min %02u s", s / 3600, s / 60 % 60, s % 60);
+    ui_text(x, y += LINE_H + 4, "Czas pracy:", TEXT_MUTED);
+    ui_text(x + 110, y, line, TEXT_DARK);
+    ui_text(x, y += LINE_H + 4, "Procesor:", TEXT_MUTED);
+    ui_text(x + 110, y, "x86-64, tryb 64-bitowy", TEXT_DARK);
+    ui_text(x, y += LINE_H + 4, "Napisany w:", TEXT_MUTED);
+    ui_text(x + 110, y, "C i asemblerze", TEXT_DARK);
 }
 
-static const struct app about_app = { .draw = about_draw, .live = 1, .min_w = ABOUT_W, .min_h = ABOUT_H };
+static const struct app about_app = { .draw = about_draw, .live = 1, .icon = ICON_ABOUT,
+                                      .min_w = ABOUT_W, .min_h = ABOUT_H };
 
 void app_open_about(void)
 {
@@ -305,24 +309,25 @@ static void calendar_draw(struct window *w, struct rect c)
     char buf[64];
 
     /* Naglowek: duzy zegar i pelna data */
-    gfx_gradient(c.x, c.y, c.w, CAL_HEADER, gui_accent_color(), gui_accent_dark());
+    struct rect head = { c.x, c.y, c.w, CAL_HEADER };
+    theme_fill(head, 0, &theme->title, theme_accent(1));
     ksnprintf(buf, sizeof(buf), "%02u:%02u:%02u", now.hour, now.minute, now.second);
-    gfx_text_scaled(c.x + 20, c.y + 12, buf, 0xFFFFFF, 3);
+    theme_label(font_pick(48, 1, 0, FAM_SANS), c.x + 18, c.y + 6, c.w, buf, 0xFFFFFF, theme->text_shadow);
     ksnprintf(buf, sizeof(buf), "%s, %u %s %u", rtc_day_name[now.weekday], now.day,
               rtc_month_genitive[now.month - 1], now.year);
-    gfx_text(c.x + 22, c.y + 68, buf, 0xBFDBFE);
+    theme_label(FONT_REGULAR, c.x + 22, c.y + 68, c.w, buf, 0xFFFFFF, theme->text_shadow);
 
     /* Nawigacja: < > Wrzesien 2026 [Dzis] */
     button(cal_btn_prev(c), "<");
     button(cal_btn_next(c), ">");
-    button(cal_btn_today(c), "Dzis");
+    button(cal_btn_today(c), "Dziś");
     ksnprintf(buf, sizeof(buf), "%s %u", rtc_month_name[cal->view_month - 1], cal->view_year);
-    gfx_text_scaled(c.x + 94, c.y + CAL_NAV_Y - 2, buf, TEXT_DARK, 2);
+    theme_text(font_pick(24, 1, 0, FAM_SANS), c.x + 94, c.y + CAL_NAV_Y - 1, buf, TEXT_DARK);
 
     static const char *const days[7] = { "Pn", "Wt", "Sr", "Cz", "Pt", "So", "Nd" };
     int gx = c.x + CAL_GRID_X, gy = c.y + CAL_GRID_Y;
     for (int d = 0; d < 7; d++)
-        gfx_text(gx + d * CAL_CELL_W + (CAL_CELL_W - 16) / 2, gy - 24, days[d],
+        ui_text(gx + d * CAL_CELL_W + (CAL_CELL_W - 16) / 2, gy - 24, days[d],
                  d >= 5 ? 0xDC2626 : TEXT_MUTED);
     gfx_fill(gx, gy - 4, 7 * CAL_CELL_W, 1, 0xD1D5DB);
 
@@ -336,8 +341,8 @@ static void calendar_draw(struct window *w, struct rect c)
         int selected = d == cal->sel_day && m == cal->sel_month && y == cal->sel_year;
 
         if (today) {                                    /* niebieskie "kolko" */
-            gfx_fill(x0 + 11, y0 + 4, CAL_CELL_W - 22, CAL_CELL_H - 8, ACCENT);
-            gfx_fill(x0 + 8, y0 + 7, CAL_CELL_W - 16, CAL_CELL_H - 14, ACCENT);
+            struct rect day = { x0 + 8, y0 + 4, CAL_CELL_W - 16, CAL_CELL_H - 8 };
+            theme_select(day, 8);
         }
         if (selected && !today) {
             gfx_frame(x0 + 6, y0 + 3, CAL_CELL_W - 12, CAL_CELL_H - 6, ACCENT);
@@ -345,7 +350,7 @@ static void calendar_draw(struct window *w, struct rect c)
         }
         uint32_t color = today ? 0xFFFFFF : other ? 0xC0C4CC : col >= 5 ? 0xDC2626 : TEXT_DARK;
         ksnprintf(buf, sizeof(buf), "%u", d);
-        gfx_text(x0 + (CAL_CELL_W - gfx_text_width(buf)) / 2, y0 + (CAL_CELL_H - 16) / 2, buf, color);
+        ui_text(x0 + (CAL_CELL_W - ui_text_width(buf)) / 2, y0 + (CAL_CELL_H - 16) / 2, buf, color);
     }
 
     /* Stopka: wybrany dzien i odleglosc od dzisiaj */
@@ -366,8 +371,8 @@ static void calendar_draw(struct window *w, struct rect c)
     ksnprintf(buf, sizeof(buf), "%s, %u %s %u",
               rtc_day_name[rtc_weekday(cal->sel_year, cal->sel_month, cal->sel_day)],
               cal->sel_day, rtc_month_genitive[cal->sel_month - 1], cal->sel_year);
-    gfx_text(c.x + 16, c.y + CAL_FOOTER_Y + 4, buf, TEXT_DARK);
-    gfx_text(c.x + c.w - 16 - gfx_text_width(when), c.y + CAL_FOOTER_Y + 4, when, ACCENT);
+    ui_text(c.x + 16, c.y + CAL_FOOTER_Y + 4, buf, TEXT_DARK);
+    ui_text(c.x + c.w - 16 - ui_text_width(when), c.y + CAL_FOOTER_Y + 4, when, ACCENT);
 }
 
 static void calendar_go_today(struct calendar *cal)
@@ -429,7 +434,7 @@ static void calendar_key(struct window *w, int key)
 
 static const struct app calendar_app = {
     .draw = calendar_draw, .click = calendar_click, .key = calendar_key,
-    .destroy = free_state, .live = 1, .min_w = CAL_W, .min_h = CAL_H,
+    .destroy = free_state, .live = 1, .icon = ICON_CALENDAR, .min_w = CAL_W, .min_h = CAL_H,
 };
 
 void app_open_calendar(void)
@@ -563,7 +568,7 @@ static void terminal_destroy(struct window *w)
 static const struct app terminal_app = {
     .draw = terminal_draw, .click = terminal_click, .key = terminal_key,
     .destroy = terminal_destroy, .tick = terminal_tick, .resize = terminal_resize,
-    .wants_escape = 1, .min_w = 40 * 8 + 2 * TERM_PAD, .min_h = 8 * 16 + 2 * TERM_PAD,
+    .wants_escape = 1, .icon = ICON_TERMINAL, .min_w = 40 * 8 + 2 * TERM_PAD, .min_h = 8 * 16 + 2 * TERM_PAD,
 };
 
 void app_open_terminal(const char *title, void (*fn)(void *), void *arg)
@@ -719,7 +724,7 @@ static void notepad_key(struct window *w, int key)
 {
     struct notepad *np = w->state;
     int lines = count_lines(np->file);
-    int page = (w->r.h - GUI_TITLE_H - NOTE_TOOLBAR) / LINE_H - 1;
+    int page = (gui_client_size(w).h - NOTE_TOOLBAR) / LINE_H - 1;
     switch (key) {
     case KEY_UP:   np->scroll--; break;
     case KEY_DOWN: np->scroll++; break;
@@ -747,7 +752,7 @@ static void notepad_tick(struct window *w)
 /* live: po zapisie w edytorze tresc odswiezy sie sama */
 static const struct app notepad_app = {
     .draw = notepad_draw, .click = notepad_click, .key = notepad_key,
-    .destroy = free_state, .tick = notepad_tick, .live = 1, .min_w = 320, .min_h = 150,
+    .destroy = free_state, .tick = notepad_tick, .live = 1, .icon = ICON_PAGE, .min_w = 320, .min_h = 150,
 };
 
 static void open_notepad(struct fs_node *file)
@@ -803,27 +808,9 @@ static int is_program(const struct fs_node *e)
     return e && !e->is_dir && e->size >= 4 && memcmp(e->data, "\x7F" "ELF", 4) == 0;
 }
 
-static void small_icon(int x, int y, int is_dir)
-{
-    if (is_dir == 2) {                              /* program: okienko z paskiem */
-        gfx_fill(x, y + 1, 16, 14, 0xFFFFFF);
-        gfx_frame(x, y + 1, 16, 14, 0x4B5563);
-        gfx_fill(x + 1, y + 2, 14, 4, gui_accent_color());
-        gfx_fill(x + 3, y + 8, 6, 2, 0x4ADE80);
-    } else if (is_dir) {
-        gfx_fill(x, y + 2, 7, 3, 0xD97706);
-        gfx_fill(x, y + 4, 16, 11, 0xFBBF24);
-    } else {
-        gfx_fill(x + 2, y, 12, 16, 0xFFFFFF);
-        gfx_frame(x + 2, y, 12, 16, 0x9CA3AF);
-        for (int k = 0; k < 3; k++)
-            gfx_fill(x + 4, y + 4 + k * 4, 8, 1, 0x9CA3AF);
-    }
-}
-
 static int files_visible(struct window *w)
 {
-    return (w->r.h - GUI_TITLE_H - FILES_TOOLBAR - 6) / FILES_ROW;
+    return (gui_client_size(w).h - FILES_TOOLBAR - 6) / FILES_ROW;
 }
 
 static void files_draw(struct window *w, struct rect c)
@@ -834,8 +821,8 @@ static void files_draw(struct window *w, struct rect c)
 
     gfx_fill(c.x, c.y, c.w, FILES_TOOLBAR, 0xE5E7EB);
     gfx_fill(c.x, c.y + FILES_TOOLBAR - 1, c.w, 1, 0xD1D5DB);
-    small_icon(c.x + 10, c.y + 7, 1);
-    gfx_text(c.x + 34, c.y + 7, path, TEXT_DARK);
+    icon_draw(ICON_FILES, c.x + 10, c.y + 7, 16);
+    ui_text(c.x + 34, c.y + 7, path, TEXT_DARK);
     gfx_fill(c.x, c.y + FILES_TOOLBAR, c.w, c.h - FILES_TOOLBAR, 0xFFFFFF);
 
     int n = entry_count(fl), visible = files_visible(w);
@@ -843,21 +830,23 @@ static void files_draw(struct window *w, struct rect c)
         struct fs_node *e = entry_at(fl, i);
         int y = c.y + FILES_TOOLBAR + 4 + (i - fl->scroll) * FILES_ROW;
         int sel = i == fl->selected;
-        if (sel)
-            gfx_fill(c.x + 2, y - 2, c.w - 4, FILES_ROW, ACCENT);
+        if (sel) {
+            struct rect row = { c.x + 2, y - 3, c.w - 4, FILES_ROW };
+            theme_select(row, theme->field_radius);
+        }
         uint32_t fg = sel ? 0xFFFFFF : TEXT_DARK;
-        small_icon(c.x + 10, y, is_program(e) ? 2 : !e || e->is_dir);
-        gfx_text(c.x + 34, y, e ? e->name : "..", fg);
+        icon_draw(is_program(e) ? ICON_PROGRAM : !e || e->is_dir ? ICON_FILES : ICON_PAGE, c.x + 10, y, 16);
+        ui_text(c.x + 34, y, e ? e->name : "..", fg);
         if (is_program(e))
             ksnprintf(line, sizeof(line), "program, %u B", e->size);
         else if (e && !e->is_dir)
             ksnprintf(line, sizeof(line), "%u B", e->size);
         else
             ksnprintf(line, sizeof(line), "folder");
-        gfx_text(c.x + c.w - 16 - gfx_text_width(line), y, line, sel ? 0xDBEAFE : TEXT_MUTED);
+        ui_text(c.x + c.w - 16 - ui_text_width(line), y, line, sel ? 0xDBEAFE : TEXT_MUTED);
     }
     if (n == 0)
-        gfx_text(c.x + 34, c.y + FILES_TOOLBAR + 8, "(pusty folder)", TEXT_MUTED);
+        ui_text(c.x + 34, c.y + FILES_TOOLBAR + 8, "(pusty folder)", TEXT_MUTED);
 }
 
 static void files_update_title(struct window *w)
@@ -948,7 +937,7 @@ static void files_tick(struct window *w)
 /* live: zmiany zrobione w terminalu (np. nowy plik) pojawia sie same */
 static const struct app files_app = {
     .draw = files_draw, .click = files_click, .key = files_key,
-    .destroy = free_state, .tick = files_tick, .live = 1, .min_w = 300, .min_h = 150,
+    .destroy = free_state, .tick = files_tick, .live = 1, .icon = ICON_FILES, .min_w = 300, .min_h = 150,
 };
 
 void app_open_files(void)

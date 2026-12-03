@@ -332,7 +332,7 @@ static void gsnake_destroy(struct window *w)
 
 static const struct app gsnake_app = {
     .draw = gsnake_draw, .click = gsnake_click, .key = gsnake_key,
-    .destroy = gsnake_destroy, .tick = gsnake_tick, .min_w = BOARD_W, .min_h = HEADER + BOARD_H,
+    .destroy = gsnake_destroy, .tick = gsnake_tick, .icon = ICON_SNAKE, .min_w = BOARD_W, .min_h = HEADER + BOARD_H,
 };
 
 void app_open_snake(void)

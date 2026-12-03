@@ -46,6 +46,8 @@ void gfx_blit_alpha(int x, int y, int w, int h, const uint32_t *pixels, int sw, 
 
 /* Zaokraglone rogi (CSS border-radius): r[4] = lewy-gorny, prawy-gorny, prawy-dolny, lewy-dolny */
 void gfx_fill_round(int x, int y, int w, int h, const int16_t r[4], uint32_t color);
+/* To samo z przezroczystoscia alpha 0..255 */
+void gfx_tint_round(int x, int y, int w, int h, const int16_t r[4], uint32_t color, int alpha);
 /* Przezroczystosc tekstu (gfx_alpha_mask): 255 = normalnie (cienie tekstu) */
 void gfx_text_alpha(int a);
 /* Grupy (opacity, filter): kopia pikseli przed rysowaniem i polaczenie po nim */

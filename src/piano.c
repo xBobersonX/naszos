@@ -8,6 +8,7 @@
  * od C5 w setnych czesciach herca, a nizsza oktawa to polowa. */
 
 #include "gui.h"
+#include "theme.h"
 #include "gfx.h"
 #include "heap.h"
 #include "string.h"
@@ -105,10 +106,9 @@ static void piano_draw(struct window *w, struct rect c)
     for (int i = 0; i < INSTRUMENTS; i++) {
         struct rect r = instrument_rect(i);
         int sel = i == p->instrument;
-        gfx_fill(c.x + r.x, c.y + r.y, r.w, r.h, sel ? gui_accent_color() : 0x374151);
-        gfx_frame(c.x + r.x, c.y + r.y, r.w, r.h, sel ? 0xFFFFFF : 0x6B7280);
-        gfx_text(c.x + r.x + (r.w - gfx_text_width(instruments[i].name)) / 2, c.y + r.y + 6,
-                 instruments[i].name, 0xFFFFFF);
+        r.x += c.x;
+        r.y += c.y;
+        theme_push(r, instruments[i].name, sel ? PUSH_MAIN : PUSH_NORMAL);
     }
     /* Najpierw biale, potem czarne (leza na wierzchu) */
     for (int pass = 0; pass < 2; pass++)
@@ -191,7 +191,7 @@ static void piano_destroy(struct window *w)
 
 static const struct app piano_app = {
     .draw = piano_draw, .click = piano_click, .key = piano_key, .tick = piano_tick,
-    .destroy = piano_destroy, .min_w = PIANO_W, .min_h = PIANO_H,
+    .destroy = piano_destroy, .icon = ICON_PIANO, .min_w = PIANO_W, .min_h = PIANO_H,
 };
 
 void app_open_piano(void)

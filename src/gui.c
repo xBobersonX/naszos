@@ -21,20 +21,13 @@
 #include "kernel.h"
 #include "login.h"
 #include "users.h"
+#include "theme.h"
+#include "font.h"
 
-#define TASKBAR_H   40
+#define TASKBAR_H   (theme->taskbar_h)
+#define TITLE_H     (theme->title_h)
 #define MAX_WINDOWS 8
 #define DOUBLE_CLICK_TICKS 45    /* 450 ms */
-
-#define COLOR_TASKBAR_TOP    0x1F2937
-#define COLOR_TASKBAR_BOTTOM 0x111827
-#define COLOR_TEXT_LIGHT     0xF3F4F6
-#define COLOR_TITLE_IDLE1    0x6B7280
-#define COLOR_TITLE_IDLE2    0x4B5563
-#define COLOR_WINDOW_BG      0xF3F4F6
-#define COLOR_BORDER         0x111827
-#define COLOR_CLOSE          0xDC2626
-#define COLOR_MINIMIZE       0x475569
 
 static int W, H;
 static struct window windows[MAX_WINDOWS];
@@ -46,6 +39,11 @@ static int quit;
 static int logout;                   /* wybrano "Wyloguj" - wracamy do ekranu logowania */
 static int menu_open, menu_hover = -1;
 static int selected_icon = -1;
+
+/* Przycisk pod kursorem (podswietlony) */
+enum { HOT_NONE, HOT_MINIMIZE, HOT_MAXIMIZE, HOT_CLOSE, HOT_TASK, HOT_START };
+static int hot;
+static struct window *hot_win;
 
 static struct window *dragging;
 static struct window *capture;      /* okno, ktoremu przekazujemy przeciaganie (app->drag) */
@@ -80,8 +78,7 @@ static void invalidate_all(void)
 
 static void invalidate_window(struct window *w)
 {
-    struct rect r = { w->r.x, w->r.y, w->r.w + 6, w->r.h + 6 };   /* z cieniem */
-    invalidate(r);
+    invalidate(w->maximized ? w->r : theme_shadow_bounds(w->r));
 }
 
 static void invalidate_taskbar(void)
@@ -99,40 +96,31 @@ static struct rect intersect(struct rect a, struct rect b)
     return r;
 }
 
-static void text_centered(struct rect r, const char *s, uint32_t color)
+/* Grubosc ramki - powiekszone okno siega do krawedzi ekranu i jej nie ma */
+static int border(const struct window *w)
 {
-    gfx_text(r.x + (r.w - gfx_text_width(s)) / 2, r.y + (r.h - 16) / 2, s, color);
-}
-
-static void text_shadow(int x, int y, const char *s, uint32_t color)
-{
-    gfx_text(x + 1, y + 1, s, 0x000000);
-    gfx_text(x, y, s, color);
+    return w->maximized ? 0 : theme->border;
 }
 
 static struct rect client_rect(const struct window *w)
 {
-    struct rect r = { w->r.x + 1, w->r.y + GUI_TITLE_H, w->r.w - 2, w->r.h - GUI_TITLE_H - 1 };
+    int b = border(w);
+    struct rect r = { w->r.x + b, w->r.y + TITLE_H, w->r.w - 2 * b, w->r.h - TITLE_H - b };
     return r;
 }
 
-static struct rect close_rect(const struct window *w)
+/* n-ty przycisk od prawej na pasku tytulu: 0 = zamknij, 1 = powieksz, 2 = pomniejsz */
+static struct rect title_button(const struct window *w, int n)
 {
-    struct rect r = { w->r.x + w->r.w - 24, w->r.y + 4, 18, 18 };
+    const struct theme *t = theme;
+    struct rect r = { w->r.x + w->r.w - t->border - 2 - (n + 1) * t->btn_w - n * t->btn_gap,
+                      w->r.y + (t->title_h - t->btn_h) / 2 + 1, t->btn_w, t->btn_h };
     return r;
 }
 
-static struct rect maximize_rect(const struct window *w)
-{
-    struct rect r = { w->r.x + w->r.w - 46, w->r.y + 4, 18, 18 };
-    return r;
-}
-
-static struct rect minimize_rect(const struct window *w)
-{
-    struct rect r = { w->r.x + w->r.w - 68, w->r.y + 4, 18, 18 };
-    return r;
-}
+static struct rect close_rect(const struct window *w)    { return title_button(w, 0); }
+static struct rect maximize_rect(const struct window *w) { return title_button(w, 1); }
+static struct rect minimize_rect(const struct window *w) { return title_button(w, 2); }
 
 struct rect gui_client_screen(const struct window *w)
 {
@@ -178,8 +166,8 @@ struct window *gui_open(const struct app *app, const char *title, int w, int h, 
     win->used = 1;
     win->app = app;
     win->state = state;
-    win->r.w = w + 2;
-    win->r.h = h + GUI_TITLE_H + 1;
+    win->r.w = w + 2 * theme->border;
+    win->r.h = h + TITLE_H + theme->border;
     win->r.x = 150 + count * 36;           /* kolejne okna "kaskada" */
     win->r.y = 40 + count * 36;
     if (win->r.x + win->r.w > W)
@@ -216,6 +204,10 @@ void gui_close(struct window *w)
         resizing = 0;
     if (unsnap == w)
         unsnap = 0;
+    if (hot_win == w) {
+        hot = HOT_NONE;
+        hot_win = 0;
+    }
     if (!w->minimized)
         invalidate_window(w);
     w->used = 0;
@@ -324,8 +316,8 @@ void gui_set_client_size(struct window *w, int cw, int ch)
     if (w->maximized)
         return;                          /* powiekszone zostaje powiekszone - tresc stanie na srodku */
     invalidate_window(w);
-    w->r.w = cw + 2;
-    w->r.h = ch + GUI_TITLE_H + 1;
+    w->r.w = cw + 2 * theme->border;
+    w->r.h = ch + TITLE_H + theme->border;
     if (w->r.x + w->r.w > W)
         w->r.x = W - w->r.w > 0 ? W - w->r.w : 0;
     if (w->r.y + w->r.h > H - TASKBAR_H)
@@ -333,48 +325,75 @@ void gui_set_client_size(struct window *w, int cw, int ch)
     invalidate_window(w);
 }
 
-static void draw_window(struct window *w, int active)
+static void draw_title_buttons(struct window *w, struct theme_pair c, int active)
 {
-    struct rect r = w->r;
-    if (!w->maximized)
-        gfx_darken(r.x + 6, r.y + 6, r.w, r.h);            /* cien */
-    gfx_frame(r.x, r.y, r.w, r.h, COLOR_BORDER);
-    gfx_gradient(r.x + 1, r.y + 1, r.w - 2, GUI_TITLE_H - 1,
-                 active ? gui_accent_color() : COLOR_TITLE_IDLE1,
-                 active ? gui_accent_dark() : COLOR_TITLE_IDLE2);
-    text_shadow(r.x + 10, r.y + 5, w->title, 0xFFFFFF);
+    uint32_t g = theme->glyph;
+    int rad = theme->btn_radius;
 
     struct rect m = minimize_rect(w);                       /* pomniejsz: kreska */
-    gfx_fill(m.x, m.y, m.w, m.h, COLOR_MINIMIZE);
-    gfx_frame(m.x, m.y, m.w, m.h, 0x94A3B8);
-    gfx_fill(m.x + 4, m.y + 12, 10, 2, 0xFFFFFF);
+    theme_button(m, rad, c, hot == HOT_MINIMIZE && hot_win == w, 0);
+    gfx_fill(m.x + 7, m.y + m.h - 7, m.w - 14, 2, g);
 
     struct rect x = maximize_rect(w);                       /* powieksz: kwadrat, przywroc: dwa */
-    gfx_fill(x.x, x.y, x.w, x.h, COLOR_MINIMIZE);
-    gfx_frame(x.x, x.y, x.w, x.h, 0x94A3B8);
+    theme_button(x, rad, c, hot == HOT_MAXIMIZE && hot_win == w, 0);
+    int gx = x.x + (x.w - 10) / 2, gy = x.y + (x.h - 10) / 2;
     if (w->maximized) {
-        gfx_frame(x.x + 6, x.y + 3, 9, 8, 0xFFFFFF);
-        gfx_fill(x.x + 6, x.y + 3, 9, 2, 0xFFFFFF);
-        gfx_fill(x.x + 3, x.y + 7, 9, 8, COLOR_MINIMIZE);   /* przedni kwadrat zaslania tylny */
-        gfx_frame(x.x + 3, x.y + 7, 9, 8, 0xFFFFFF);
-        gfx_fill(x.x + 3, x.y + 7, 9, 2, 0xFFFFFF);
+        gfx_fill(gx + 3, gy, 8, 2, g);                      /* tylny kwadrat: tylko to, co wystaje */
+        gfx_fill(gx + 10, gy, 1, 7, g);
+        gfx_fill(gx + 8, gy + 6, 3, 1, g);
+        gfx_frame(gx - 1, gy + 3, 8, 8, g);
+        gfx_fill(gx - 1, gy + 3, 8, 2, g);
     } else {
-        gfx_frame(x.x + 4, x.y + 4, 10, 10, 0xFFFFFF);
-        gfx_fill(x.x + 4, x.y + 4, 10, 2, 0xFFFFFF);
+        gfx_frame(gx, gy, 10, 10, g);
+        gfx_fill(gx, gy, 10, 2, g);
     }
 
-    struct rect c = close_rect(w);                          /* zamknij: krzyzyk */
-    gfx_fill(c.x, c.y, c.w, c.h, COLOR_CLOSE);
-    gfx_frame(c.x, c.y, c.w, c.h, 0xFCA5A5);
-    for (int i = 0; i < 10; i++) {
-        gfx_fill(c.x + 4 + i, c.y + 4 + i, 2, 2, 0xFFFFFF);
-        gfx_fill(c.x + 13 - i, c.y + 4 + i, 2, 2, 0xFFFFFF);
+    struct rect k = close_rect(w);                          /* zamknij: krzyzyk */
+    struct theme_pair cc = theme->close;
+    if (!active) {
+        cc.light = gfx_mix(cc.light, theme->idle_tint, 1, 2);
+        cc.dark = gfx_mix(cc.dark, theme->idle_tint, 1, 2);
     }
+    theme_button(k, rad, cc, hot == HOT_CLOSE && hot_win == w, 0);
+    int kx = k.x + (k.w - 10) / 2, ky = k.y + (k.h - 9) / 2;
+    for (int i = 0; i < 9; i++) {
+        gfx_fill(kx + i, ky + i, 2, 1, g);
+        gfx_fill(kx + 8 - i, ky + i, 2, 1, g);
+    }
+}
 
-    struct rect client = client_rect(w);
-    gfx_fill(client.x, client.y, client.w, client.h, COLOR_WINDOW_BG);
+static void draw_frame(struct window *w, int active)
+{
+    const struct theme *t = theme;
+    struct theme_pair c = theme_accent(active);
+    struct rect r = w->r, client = client_rect(w);
+
+    if (w->maximized) {
+        struct rect bar = { r.x, r.y, r.w, t->title_h };
+        theme_fill(bar, 0, &t->title, c);
+    } else {
+        theme_frame(r, active);
+    }
+    draw_title_buttons(w, c, active);
+    int tx = r.x + t->border + 4;
+    if (w->app->icon) {
+        icon_draw(w->app->icon, tx, r.y + (t->title_h - 16) / 2, 16);
+        tx += 22;
+    }
+    theme_label(FONT_BOLD, tx, r.y + (t->title_h - font_height(FONT_BOLD)) / 2 + 1, minimize_rect(w).x - 8 - tx,
+          w->title, active ? t->title_text : t->title_text_idle,
+          active ? t->text_shadow : theme_shade(c, 100, -20));
+    gfx_fill(client.x, client.y, client.w, client.h, t->window_bg);
+}
+
+static void draw_window(struct window *w, int active)
+{
+    struct rect r = w->maximized ? w->r : theme_shadow_bounds(w->r);
+    struct rect saved = gfx_get_clip(), client = client_rect(w);
+    if (!gfx_clip_rect(&r.x, &r.y, &r.w, &r.h))
+        return;                                             /* odswiezany kawalek omija to okno */
+    draw_frame(w, active);
     if (w->app->draw) {
-        struct rect saved = gfx_get_clip();
         struct rect inner = intersect(saved, client);
         if (inner.w > 0 && inner.h > 0) {
             gfx_set_clip(&inner);                           /* program nie wyjdzie poza okno */
@@ -386,10 +405,20 @@ static void draw_window(struct window *w, int active)
 
 /* ---------- ikony pulpitu ---------- */
 
-enum { ICON_TERMINAL, ICON_BROWSER, ICON_FILES, ICON_SNAKE, ICON_PIANO, ICON_CALENDAR, ICON_SETTINGS, ICON_ABOUT, ICON_COUNT };
-static const char *const icon_names[ICON_COUNT] = {
-    "Terminal", "Przegladarka", "Pliki", "Snake", "Pianino", "Kalendarz", "Ustawienia", "O systemie",
+static void open_terminal(void) { app_open_terminal("Terminal", shell_terminal, 0); }
+
+struct entry { int icon; const char *name; void (*open)(void); };
+static const struct entry desk[] = {
+    { ICON_TERMINAL, "Terminal",     open_terminal },
+    { ICON_BROWSER,  "Przeglądarka", app_open_browser },
+    { ICON_FILES,    "Pliki",        app_open_files },
+    { ICON_SNAKE,    "Snake",        app_open_snake },
+    { ICON_PIANO,    "Pianino",      app_open_piano },
+    { ICON_CALENDAR, "Kalendarz",    app_open_calendar },
+    { ICON_SETTINGS, "Ustawienia",   app_open_settings },
+    { ICON_ABOUT,    "O systemie",   app_open_about },
 };
+#define DESK_COUNT ((int)(sizeof(desk) / sizeof(desk[0])))
 
 static struct rect icon_rect(int i)
 {
@@ -400,91 +429,20 @@ static struct rect icon_rect(int i)
     return r;
 }
 
-static void draw_pictogram(int i, int x, int y)
-{
-    switch (i) {
-    case ICON_TERMINAL:
-        gfx_fill(x, y, 48, 42, 0x111111);
-        gfx_frame(x, y, 48, 42, 0x9CA3AF);
-        gfx_fill(x + 1, y + 1, 46, 7, 0x4B5563);
-        gfx_text(x + 6, y + 16, ">_", 0x4ADE80);
-        break;
-    case ICON_BROWSER: {                                   /* kula ziemska z poludnikami */
-        static const int half[22] = { 5, 9, 11, 13, 14, 16, 17, 18, 19, 19, 20, 20, 20, 20, 19, 19, 18, 17, 16, 14, 13, 11 };
-        for (int k = 0; k < 44; k++) {
-            int hw = half[k < 22 ? k : 43 - k];
-            gfx_fill(x + 24 - hw, y + k, 2 * hw, 1, 0x2563EB);
-        }
-        for (int k = 4; k < 40; k++) {                     /* poludnik i rownik */
-            gfx_fill(x + 23, y + k, 2, 1, 0xBFDBFE);
-        }
-        gfx_fill(x + 5, y + 21, 38, 2, 0xBFDBFE);
-        gfx_fill(x + 9, y + 11, 30, 1, 0x93C5FD);
-        gfx_fill(x + 9, y + 32, 30, 1, 0x93C5FD);
-        gfx_fill(x + 12, y + 14, 8, 6, 0x22C55E);          /* "lady" */
-        gfx_fill(x + 27, y + 25, 9, 7, 0x22C55E);
-        break;
-    }
-    case ICON_FILES:
-        gfx_fill(x + 2, y + 6, 20, 8, 0xD97706);           /* zakladka teczki */
-        gfx_fill(x, y + 12, 48, 32, 0xFBBF24);
-        gfx_frame(x, y + 12, 48, 32, 0xB45309);
-        break;
-    case ICON_SNAKE: {
-        static const int path[][2] = { {0,4}, {1,4}, {2,4}, {2,3}, {2,2}, {3,2}, {4,2}, {4,1} };
-        gfx_fill(x, y, 48, 44, 0x14532D);
-        for (unsigned k = 0; k < sizeof(path) / sizeof(path[0]); k++)
-            gfx_fill(x + 3 + path[k][0] * 8, y + 2 + path[k][1] * 8, 7, 7, k == 7 ? 0xBEF264 : 0x4ADE80);
-        gfx_fill(x + 36, y + 30, 7, 7, 0xEF4444);         /* jablko */
-        break;
-    }
-    case ICON_PIANO:                                       /* klawisze fortepianu */
-        gfx_fill(x, y + 6, 48, 34, 0xFFFFFF);
-        gfx_frame(x, y + 6, 48, 34, 0x374151);
-        for (int k = 1; k < 6; k++)
-            gfx_fill(x + k * 8, y + 6, 1, 34, 0x9CA3AF);
-        for (int k = 0; k < 5; k++)
-            if (k != 2)
-                gfx_fill(x + 5 + k * 8, y + 6, 6, 20, 0x111111);
-        break;
-    case ICON_CALENDAR: {
-        struct rtc_time t;
-        char day[4];
-        rtc_read(&t);
-        ksnprintf(day, sizeof(day), "%u", t.day);
-        gfx_fill(x + 2, y, 44, 44, 0xFFFFFF);
-        gfx_fill(x + 2, y, 44, 12, 0xDC2626);
-        gfx_frame(x + 2, y, 44, 44, 0x6B7280);
-        gfx_text_scaled(x + 24 - gfx_text_width(day), y + 14, day, 0x111827, 2);
-        break;
-    }
-    case ICON_SETTINGS: {                                  /* suwaki */
-        gfx_fill(x + 2, y, 44, 44, 0x374151);
-        gfx_frame(x + 2, y, 44, 44, 0x9CA3AF);
-        static const int knob[3] = { 10, 28, 18 };
-        for (int k = 0; k < 3; k++) {
-            gfx_fill(x + 8, y + 10 + k * 12, 32, 2, 0xD1D5DB);
-            gfx_fill(x + 6 + knob[k], y + 7 + k * 12, 8, 8, gui_accent_color());
-            gfx_frame(x + 6 + knob[k], y + 7 + k * 12, 8, 8, 0xFFFFFF);
-        }
-        break;
-    }
-    case ICON_ABOUT:
-        gfx_fill(x + 2, y, 44, 44, 0x2563EB);
-        gfx_frame(x + 2, y, 44, 44, 0x93C5FD);
-        gfx_text_scaled(x + 16, y + 6, "i", 0xFFFFFF, 2);
-        break;
-    }
-}
-
 static void draw_icons(void)
 {
-    for (int i = 0; i < ICON_COUNT; i++) {
-        struct rect r = icon_rect(i);
-        if (i == selected_icon)
-            gfx_lighten(r.x, r.y, r.w, r.h);
-        draw_pictogram(i, r.x + (r.w - 48) / 2, r.y + 8);
-        text_shadow(r.x + (r.w - gfx_text_width(icon_names[i])) / 2, r.y + 64, icon_names[i], 0xFFFFFF);
+    for (int i = 0; i < DESK_COUNT; i++) {
+        struct rect r = icon_rect(i), seen = { r.x - 6, r.y, r.w + 12, r.h };
+        if (!gfx_clip_rect(&seen.x, &seen.y, &seen.w, &seen.h))
+            continue;
+        if (i == selected_icon) {
+            theme_glass(r, 10, gui_accent_color(), 120);
+            struct rect in = { r.x + 1, r.y + 1, r.w - 2, r.h - 2 };
+            theme_glass(in, 9, 0xFFFFFF, 40);
+        }
+        icon_draw(desk[i].icon, r.x + (r.w - 48) / 2, r.y + 10, 48);
+        theme_label(FONT_REGULAR, r.x + (r.w - theme_text_width(FONT_REGULAR, desk[i].name)) / 2, r.y + 65, r.w + 12,
+                    desk[i].name, 0xFFFFFF, 0x0B1020);
     }
 }
 
@@ -492,110 +450,211 @@ static void draw_icons(void)
 
 static struct rect start_rect(void)
 {
-    struct rect r = { 4, H - TASKBAR_H + 4, 96, TASKBAR_H - 8 };
+    struct rect r = { 4, H - TASKBAR_H + 4, theme->start_w, TASKBAR_H - 8 };
     return r;
 }
 
-/* n-ty przycisk okna na pasku (kolejnosc jak w tablicy windows[]) */
+static struct rect tray_rect(void)
+{
+    struct rect r = { W - theme->tray_w, H - TASKBAR_H, theme->tray_w, TASKBAR_H };
+    return r;
+}
+
+/* n-ty przycisk okna na pasku (kolejnosc jak w tablicy windows[]).
+ * Gdy okien jest duzo, przyciski robia sie wezsze, zeby zmiescic sie przed zegarem. */
 static struct rect task_button(int n)
 {
-    struct rect r = { 108 + n * 172, H - TASKBAR_H + 4, 168, TASKBAR_H - 8 };
+    int x0 = start_rect().x + theme->start_w + 10;
+    int step = theme->task_w + theme->task_gap;
+    int room = tray_rect().x - 6 - x0;
+    if (count && step * count > room)
+        step = room / count;
+    struct rect r = { x0 + n * step, H - TASKBAR_H + 5, step - theme->task_gap, TASKBAR_H - 9 };
     return r;
+}
+
+static struct rect task_button_of(const struct window *w)
+{
+    int n = 0;
+    for (const struct window *p = windows; p < w; p++)
+        n += p->used;
+    return task_button(n);
+}
+
+static struct window *task_at(int x, int y)
+{
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        if (!windows[i].used)
+            continue;
+        struct rect b = task_button_of(&windows[i]);
+        if (rect_contains(&b, x, y))
+            return &windows[i];
+    }
+    return 0;
 }
 
 static void draw_taskbar(void)
 {
-    gfx_gradient(0, H - TASKBAR_H, W, TASKBAR_H, COLOR_TASKBAR_TOP, COLOR_TASKBAR_BOTTOM);
-    gfx_fill(0, H - TASKBAR_H, W, 1, 0x374151);
+    const struct theme *t = theme;
+    struct rect bar = { 0, H - TASKBAR_H, W, TASKBAR_H }, seen = bar;
+    if (!gfx_clip_rect(&seen.x, &seen.y, &seen.w, &seen.h))
+        return;
+    struct theme_pair c = theme_accent(1);
+    struct rect tray = tray_rect();
+    bar.w -= tray.w;
+    theme_fill(bar, 0, &t->taskbar, c);
 
     struct rect s = start_rect();
-    uint32_t start_top = gfx_mix(gui_accent_color(), 0xFFFFFF, menu_open ? 2 : 1, 5);
-    gfx_gradient(s.x, s.y, s.w, s.h, start_top, gui_accent_dark());
-    gfx_frame(s.x, s.y, s.w, s.h, gfx_mix(gui_accent_dark(), 0x000000, 1, 3));
-    gfx_fill(s.x + 10, s.y + 9, 6, 6, 0xEF4444);            /* logo: 4 kolorowe kwadraty */
-    gfx_fill(s.x + 17, s.y + 9, 6, 6, 0x22C55E);
-    gfx_fill(s.x + 10, s.y + 16, 6, 6, 0x3B82F6);
-    gfx_fill(s.x + 17, s.y + 16, 6, 6, 0xFACC15);
-    text_shadow(s.x + 32, s.y + (s.h - 16) / 2, "Start", 0xFFFFFF);
+    theme_button(s, s.h / 2, t->start, hot == HOT_START, menu_open);
+    theme_logo(s.x + 6, s.y + (s.h - 24) / 2, 24);
+    theme_label(FONT_H2, s.x + 37, s.y + (s.h - font_height(FONT_H2)) / 2, s.w - 40, "Start",
+          t->start_text, t->start_text_shadow);
 
-    int n = 0;
     for (int i = 0; i < MAX_WINDOWS; i++) {
-        if (!windows[i].used)
-            continue;
-        struct rect b = task_button(n++);
         struct window *w = &windows[i];
-        int active = focused() == w;
-        gfx_fill(b.x, b.y, b.w, b.h, active ? 0x4B5563 : w->minimized ? 0x1F2937 : 0x374151);
-        gfx_frame(b.x, b.y, b.w, b.h, w->minimized ? 0x374151 : 0x4B5563);
-        if (active)
-            gfx_fill(b.x, b.y + b.h - 3, b.w, 3, gfx_mix(gui_accent_color(), 0xFFFFFF, 1, 3));
-        char label[20];
-        ksnprintf(label, sizeof(label), "%s", w->title);
-        if (strlen(w->title) > 19)
-            label[16] = label[17] = label[18] = '.';
-        gfx_text(b.x + 8, b.y + (b.h - 16) / 2, label, w->minimized ? 0x9CA3AF : COLOR_TEXT_LIGHT);
+        if (!w->used)
+            continue;
+        struct rect b = task_button_of(w);
+        int active = focused() == w, over = hot == HOT_TASK && hot_win == w;
+        struct theme_pair bc = c;
+        if (w->minimized) {                                 /* schowane okno: przygaszony przycisk */
+            bc.light = gfx_mix(c.dark, 0x000000, 1, 10);
+            bc.dark = gfx_mix(c.dark, 0x000000, 1, 3);
+        }
+        theme_button(b, 5, bc, over, active);
+        int fh = font_height(FONT_REGULAR);
+        int tx = 8;
+        if (w->app->icon && b.w > 60) {
+            icon_draw(w->app->icon, b.x + tx, b.y + (b.h - 16) / 2 + active, 16);
+            tx += 21;
+        }
+        theme_label(FONT_REGULAR, b.x + tx, b.y + (b.h - fh) / 2 + active, b.w - 10 - tx, w->title,
+              w->minimized ? t->bar_text_dim : t->bar_text, t->text_shadow);
     }
 
-    struct rtc_time t;
-    rtc_read(&t);
-    char time[16], date[16];
+    theme_fill(tray, 0, &t->tray, c);
+    gfx_fill(tray.x, tray.y, 1, tray.h, theme_shade(c, 100, -30));
+    gfx_fill(tray.x + 1, tray.y, 1, tray.h, theme_shade(c, 0, 50));
+    struct rtc_time now;
+    rtc_read(&now);
+    char time[16], date[24];
     if (gui_get_settings()->seconds)
-        ksnprintf(time, sizeof(time), "%02u:%02u:%02u", t.hour, t.minute, t.second);
+        ksnprintf(time, sizeof(time), "%02u:%02u:%02u", now.hour, now.minute, now.second);
     else
-        ksnprintf(time, sizeof(time), "%02u:%02u", t.hour, t.minute);
-    ksnprintf(date, sizeof(date), "%s %02u.%02u.%u", rtc_day_short[t.weekday], t.day, t.month, t.year);
-    struct rect clock = { W - 132, H - TASKBAR_H + 3, 128, 17 };
-    text_centered(clock, time, COLOR_TEXT_LIGHT);
-    clock.y += 17;
-    text_centered(clock, date, 0x9CA3AF);
+        ksnprintf(time, sizeof(time), "%02u:%02u", now.hour, now.minute);
+    ksnprintf(date, sizeof(date), "%s %02u.%02u.%u", rtc_day_short[now.weekday], now.day, now.month, now.year);
+    theme_label(FONT_BOLD, tray.x + (tray.w - font_width(FONT_BOLD, time, (unsigned)strlen(time))) / 2, tray.y + 4,
+          tray.w, time, t->bar_text, t->text_shadow);
+    theme_label(FONT_SMALL, tray.x + (tray.w - font_width(FONT_SMALL, date, (unsigned)strlen(date))) / 2, tray.y + 21,
+          tray.w, date, t->bar_text, t->text_shadow);
 }
 
-enum { MENU_TERMINAL, MENU_BROWSER, MENU_FILES, MENU_CALENDAR, MENU_SNAKE, MENU_PIANO, MENU_SETTINGS, MENU_ACCOUNTS, MENU_ABOUT,
-       MENU_SEPARATOR, MENU_LOGOUT, MENU_TEXT_MODE, MENU_REBOOT, MENU_SHUTDOWN, MENU_COUNT };
-static const char *const menu_names[MENU_COUNT] = {
-    "Terminal", "Przegladarka", "Pliki", "Kalendarz", "Snake", "Pianino", "Ustawienia", "Konta", "O systemie", "",
-    "Wyloguj", "Tryb tekstowy", "Uruchom ponownie", "Wylacz komputer",
+/* Menu Start: naglowek z kontem, po lewej programy, po prawej system, na dole wyjscie */
+enum { ACT_LOGOUT = 1, ACT_TEXT_MODE, ACT_REBOOT, ACT_SHUTDOWN };
+static const struct menu_item { int icon; const char *name; void (*open)(void); int action; } menu[] = {
+    { ICON_BROWSER,   "Przeglądarka",  app_open_browser, 0 },        /* lewa kolumna */
+    { ICON_FILES,     "Pliki",         app_open_files, 0 },
+    { ICON_TERMINAL,  "Terminal",      open_terminal, 0 },
+    { ICON_CALENDAR,  "Kalendarz",     app_open_calendar, 0 },
+    { ICON_SNAKE,     "Snake",         app_open_snake, 0 },
+    { ICON_PIANO,     "Pianino",       app_open_piano, 0 },
+    { ICON_SETTINGS,  "Ustawienia",    app_open_settings, 0 },       /* prawa kolumna */
+    { ICON_ACCOUNTS,  "Konta",         app_open_accounts, 0 },
+    { ICON_ABOUT,     "O systemie",    app_open_about, 0 },
+    { ICON_TEXT_MODE, "Tryb tekstowy", 0, ACT_TEXT_MODE },
+    { ICON_LOGOUT,    "Wyloguj",       0, ACT_LOGOUT },              /* dolny pas */
+    { ICON_REBOOT,    "Restart",       0, ACT_REBOOT },
+    { ICON_SHUTDOWN,  "Wyłącz",        0, ACT_SHUTDOWN },
 };
-#define MENU_W        240
-#define MENU_HEADER_H 40
-#define MENU_ITEM_H   30
+#define MENU_LEFT     6
+#define MENU_RIGHT    4
+#define MENU_COUNT    ((int)(sizeof(menu) / sizeof(menu[0])))
+#define MENU_W        430
+#define MENU_LEFT_W   236
+#define MENU_HEADER_H 68
+#define MENU_FOOTER_H 48
+#define MENU_ITEM_H   42
 
 static struct rect menu_rect(void)
 {
-    int h = MENU_HEADER_H + MENU_COUNT * MENU_ITEM_H;
-    struct rect r = { 4, H - TASKBAR_H - h - 4, MENU_W, h };
+    int h = MENU_HEADER_H + MENU_LEFT * MENU_ITEM_H + 12 + MENU_FOOTER_H;
+    struct rect r = { 4, H - TASKBAR_H - h - 3, MENU_W, h };
+    return r;
+}
+
+static struct rect menu_item_rect(int i)
+{
+    struct rect m = menu_rect();
+    int y = m.y + MENU_HEADER_H + 6;
+    if (i < MENU_LEFT) {
+        struct rect r = { m.x + 7, y + i * MENU_ITEM_H, MENU_LEFT_W - 13, MENU_ITEM_H - 2 };
+        return r;
+    }
+    i -= MENU_LEFT;
+    if (i < MENU_RIGHT) {
+        struct rect r = { m.x + MENU_LEFT_W + 6, y + i * MENU_ITEM_H, MENU_W - MENU_LEFT_W - 13, MENU_ITEM_H - 2 };
+        return r;
+    }
+    i -= MENU_RIGHT;
+    int w = (MENU_W - 32) / 3;
+    struct rect r = { m.x + 8 + i * (w + 8), m.y + m.h - MENU_FOOTER_H + 8, w, MENU_FOOTER_H - 16 };
     return r;
 }
 
 static int menu_item_at(int x, int y)
 {
-    struct rect m = menu_rect();
-    if (!rect_contains(&m, x, y) || y < m.y + MENU_HEADER_H)
-        return -1;
-    int i = (y - m.y - MENU_HEADER_H) / MENU_ITEM_H;
-    return i == MENU_SEPARATOR ? -1 : i;
+    for (int i = 0; i < MENU_COUNT; i++) {
+        struct rect r = menu_item_rect(i);
+        if (rect_contains(&r, x, y))
+            return i;
+    }
+    return -1;
 }
 
 static void draw_menu(void)
 {
-    struct rect m = menu_rect();
-    gfx_darken(m.x + 6, m.y + 6, m.w, m.h);
-    gfx_fill(m.x, m.y, m.w, m.h, 0x1F2937);
-    gfx_frame(m.x, m.y, m.w, m.h, 0x4B5563);
-    gfx_gradient(m.x + 1, m.y + 1, m.w - 2, MENU_HEADER_H - 2, gui_accent_color(), gui_accent_dark());
-    char head[48];
-    ksnprintf(head, sizeof(head), "%s - %s", OS_NAME, user_current()[0] ? user_current() : "konsola");
-    text_shadow(m.x + 14, m.y + 12, head, 0xFFFFFF);
+    const struct theme *t = theme;
+    struct rect m = menu_rect(), seen = theme_shadow_bounds(m);
+    if (!gfx_clip_rect(&seen.x, &seen.y, &seen.w, &seen.h))
+        return;
+    struct theme_pair c = theme_accent(1);
+    int16_t rt = (int16_t)t->radius, rb = (int16_t)t->radius_bottom;
+    int16_t all[4] = { rt, rt, rb, rb }, top[4] = { rt - 1, rt - 1, 0, 0 }, bot[4] = { 0, 0, rb - 1, rb - 1 };
+    theme_shadow(m, 1);
+    gfx_fill_round(m.x, m.y, m.w, m.h, all, theme_shade(c, 100, -35));
+
+    struct rect head = { m.x + 1, m.y + 1, m.w - 2, MENU_HEADER_H - 1 };
+    theme_fill(head, top, &t->title, c);
+    const char *name = user_current()[0] ? user_current() : "konsola";
+    theme_avatar(m.x + 12, m.y + 10, 48, name);
+    int f = font_pick(22, 1, 0, FAM_SANS);
+    theme_label(f, m.x + 74, m.y + 10, m.w - 130, name, t->title_text, t->text_shadow);
+    theme_label(FONT_SMALL, m.x + 75, m.y + 40, 200, user_is_admin() ? "administrator" : "użytkownik",
+                t->title_text, t->text_shadow);
+    theme_logo(m.x + m.w - 48, m.y + 16, 36);
+
+    int by = m.y + MENU_HEADER_H, bh = m.h - MENU_HEADER_H - MENU_FOOTER_H;
+    gfx_fill(m.x + 1, by, MENU_LEFT_W - 1, bh, t->menu_left);
+    gfx_fill(m.x + MENU_LEFT_W, by, 1, bh, t->line);
+    gfx_fill(m.x + MENU_LEFT_W + 1, by, m.w - MENU_LEFT_W - 2, bh, t->menu_right);
+    gfx_fill(m.x + 1, by, m.w - 2, 2, t->start.light);              /* kolorowa kreska pod naglowkiem */
+    struct rect foot = { m.x + 1, by + bh, m.w - 2, MENU_FOOTER_H - 1 };
+    theme_fill(foot, bot, &t->taskbar, c);
 
     for (int i = 0; i < MENU_COUNT; i++) {
-        int y = m.y + MENU_HEADER_H + i * MENU_ITEM_H;
-        if (i == MENU_SEPARATOR) {
-            gfx_fill(m.x + 10, y + MENU_ITEM_H / 2, m.w - 20, 1, 0x4B5563);
-            continue;
-        }
-        if (i == menu_hover)
-            gfx_fill(m.x + 2, y, m.w - 4, MENU_ITEM_H, gui_accent_color());
-        gfx_text(m.x + 20, y + (MENU_ITEM_H - 16) / 2, menu_names[i], COLOR_TEXT_LIGHT);
+        struct rect r = menu_item_rect(i);
+        int hover = i == menu_hover, size = i < MENU_LEFT ? 32 : 24;
+        if (i >= MENU_LEFT + MENU_RIGHT)
+            theme_button(r, t->push_radius, c, hover, 0);
+        else if (hover)
+            theme_select(r, t->push_radius);
+        icon_draw(menu[i].icon, r.x + 6, r.y + (r.h - size) / 2, size);
+        int font = i < MENU_LEFT ? FONT_BOLD : FONT_REGULAR;
+        int tx = r.x + size + 14, ty = r.y + (r.h - font_height(font)) / 2;
+        if (hover || i >= MENU_LEFT + MENU_RIGHT)
+            theme_label(font, tx, ty, r.w - size - 16, menu[i].name, t->title_text, t->text_shadow);
+        else
+            theme_text(font, tx, ty, menu[i].name, t->text);
     }
 }
 
@@ -603,45 +662,21 @@ static void set_menu(int open)
 {
     menu_open = open;
     menu_hover = -1;
-    struct rect shadow = menu_rect();
-    shadow.w += 6;
-    shadow.h += 6;
-    invalidate(shadow);
+    invalidate(theme_shadow_bounds(menu_rect()));
     invalidate(start_rect());
 }
 
 /* ---------- akcje ---------- */
 
-static void launch(int icon)
+static void menu_action(int i)
 {
-    switch (icon) {
-    case ICON_TERMINAL: app_open_terminal("Terminal", shell_terminal, 0); break;
-    case ICON_BROWSER:  app_open_browser(); break;
-    case ICON_FILES:    app_open_files(); break;
-    case ICON_SNAKE:    app_open_snake(); break;
-    case ICON_PIANO:    app_open_piano(); break;
-    case ICON_CALENDAR: app_open_calendar(); break;
-    case ICON_SETTINGS: app_open_settings(); break;
-    case ICON_ABOUT:    app_open_about(); break;
-    }
-}
-
-static void menu_action(int item)
-{
-    switch (item) {
-    case MENU_TERMINAL:  launch(ICON_TERMINAL); break;
-    case MENU_BROWSER:   launch(ICON_BROWSER); break;
-    case MENU_FILES:     launch(ICON_FILES); break;
-    case MENU_CALENDAR:  launch(ICON_CALENDAR); break;
-    case MENU_SNAKE:     launch(ICON_SNAKE); break;
-    case MENU_PIANO:     launch(ICON_PIANO); break;
-    case MENU_SETTINGS:  launch(ICON_SETTINGS); break;
-    case MENU_ACCOUNTS:  app_open_accounts(); break;
-    case MENU_ABOUT:     launch(ICON_ABOUT); break;
-    case MENU_LOGOUT:    logout = 1; break;
-    case MENU_TEXT_MODE: quit = 1; break;
-    case MENU_REBOOT:    gfx_end(); system_reboot();
-    case MENU_SHUTDOWN:  gfx_end(); system_shutdown();
+    if (menu[i].open)
+        menu[i].open();
+    switch (menu[i].action) {
+    case ACT_LOGOUT:    logout = 1; break;
+    case ACT_TEXT_MODE: quit = 1; break;
+    case ACT_REBOOT:    gfx_end(); system_reboot();
+    case ACT_SHUTDOWN:  gfx_end(); system_shutdown();
     }
 }
 
@@ -677,10 +712,10 @@ static int edges_at(const struct window *w, int x, int y)
 static void do_resize(int x, int y)
 {
     const struct app *a = resizing->app;
-    int min_w = (a->min_w ? a->min_w : 220) + 2;
-    int min_h = (a->min_h ? a->min_h : 100) + GUI_TITLE_H + 1;
-    if (min_w < 120)
-        min_w = 120;
+    int min_w = (a->min_w ? a->min_w : 220) + 2 * theme->border;
+    int min_h = (a->min_h ? a->min_h : 100) + TITLE_H + theme->border;
+    if (min_w < 160)
+        min_w = 160;
     int dx = x - resize_mx, dy = y - resize_my;
     struct rect s0 = resize_start, r = resize_start;
 
@@ -767,18 +802,11 @@ static void on_press(int x, int y)
             set_menu(1);
             return;
         }
-        int n = 0;
-        for (int i = 0; i < MAX_WINDOWS; i++) {
-            if (!windows[i].used)
-                continue;
-            struct rect b = task_button(n++);
-            if (!rect_contains(&b, x, y))
-                continue;
-            if (focused() == &windows[i])
-                minimize(&windows[i]);      /* jak w Windows: klik w aktywne okno je chowa */
-            else
-                focus(&windows[i]);
-        }
+        struct window *t = task_at(x, y);
+        if (t && focused() == t)
+            minimize(t);                    /* jak w Windows: klik w aktywne okno je chowa */
+        else if (t)
+            focus(t);
         return;
     }
 
@@ -803,7 +831,7 @@ static void on_press(int x, int y)
             minimize(w);
         } else if (rect_contains(&mx, x, y)) {
             toggle_maximize(w);
-        } else if (y < w->r.y + GUI_TITLE_H) {
+        } else if (y < w->r.y + TITLE_H) {
             if (dbl) {                      /* podwojne klikniecie w pasek tytulu */
                 toggle_maximize(w);
             } else if (w->maximized) {      /* przesuniecie myszy odklei je od ekranu */
@@ -827,14 +855,60 @@ static void on_press(int x, int y)
     }
 
     int hit = -1;                           /* pulpit */
-    for (int i = 0; i < ICON_COUNT; i++) {
+    for (int i = 0; i < DESK_COUNT; i++) {
         struct rect r = icon_rect(i);
         if (rect_contains(&r, x, y))
             hit = i;
     }
     select_icon(hit);
     if (hit >= 0 && dbl)
-        launch(hit);
+        desk[hit].open();
+}
+
+static struct rect hot_rect(void)
+{
+    struct rect none = { 0, 0, 0, 0 };
+    switch (hot) {
+    case HOT_MINIMIZE: return minimize_rect(hot_win);
+    case HOT_MAXIMIZE: return maximize_rect(hot_win);
+    case HOT_CLOSE:    return close_rect(hot_win);
+    case HOT_TASK:     return task_button_of(hot_win);
+    case HOT_START:    return start_rect();
+    }
+    return none;
+}
+
+/* Ktory przycisk jest pod kursorem - zmiana odswieza stary i nowy */
+static void update_hot(int x, int y)
+{
+    int kind = HOT_NONE;
+    struct window *win = 0;
+    struct rect m = menu_rect(), s = start_rect();
+    if (dragging || resizing || capture || (menu_open && rect_contains(&m, x, y))) {
+        /* trwa przeciaganie albo menu zaslania - nic nie podswietlamy */
+    } else if (y >= H - TASKBAR_H) {
+        if (rect_contains(&s, x, y))
+            kind = HOT_START;
+        else if ((win = task_at(x, y)))
+            kind = HOT_TASK;
+    } else {
+        for (int i = count - 1; i >= 0; i--) {
+            struct window *w = order[i];
+            if (w->minimized || !rect_contains(&w->r, x, y))
+                continue;
+            struct rect a = minimize_rect(w), b = maximize_rect(w), c = close_rect(w);
+            kind = rect_contains(&a, x, y) ? HOT_MINIMIZE : rect_contains(&b, x, y) ? HOT_MAXIMIZE :
+                   rect_contains(&c, x, y) ? HOT_CLOSE : HOT_NONE;
+            win = kind ? w : 0;
+            break;
+        }
+    }
+    if (kind == hot && win == hot_win)
+        return;
+    invalidate(hot_rect());
+    hot = kind;
+    hot_win = win;
+    invalidate(hot_rect());
 }
 
 static int mouse_x, mouse_y;             /* ostatnie polozenie kursora na ekranie */
@@ -855,8 +929,8 @@ static void on_mouse_move(int x, int y)
         int nx = x - drag_dx, ny = y - drag_dy;
         if (ny < 0)
             ny = 0;
-        if (ny > H - TASKBAR_H - GUI_TITLE_H)
-            ny = H - TASKBAR_H - GUI_TITLE_H;
+        if (ny > H - TASKBAR_H - TITLE_H)
+            ny = H - TASKBAR_H - TITLE_H;
         if (nx > W - 60)
             nx = W - 60;
         if (nx + dragging->r.w < 60)
@@ -871,10 +945,14 @@ static void on_mouse_move(int x, int y)
     if (menu_open) {
         int hover = menu_item_at(x, y);
         if (hover != menu_hover) {
+            if (menu_hover >= 0)
+                invalidate(menu_item_rect(menu_hover));
             menu_hover = hover;
-            invalidate(menu_rect());
+            if (hover >= 0)
+                invalidate(menu_item_rect(hover));
         }
     }
+    update_hot(x, y);
 }
 
 void gui_mouse_client(const struct window *w, int *x, int *y)
@@ -922,14 +1000,11 @@ static void render_background(void)
 {
     gfx_target_background(1);
     gfx_set_clip(0);
-    const struct wallpaper *wp = &gui_wallpapers[gui_get_settings()->wallpaper];
-    gfx_gradient(0, 0, W, H, wp->top, wp->bottom);
-    if (gui_get_settings()->watermark) {
-        const char *mark = OS_NAME;
-        int scale = W >= 1600 ? 10 : 6;
-        int tw = gfx_text_width(mark) * scale;
-        uint32_t color = gfx_mix(gfx_mix(wp->top, wp->bottom, 1, 2), 0xFFFFFF, 1, 9);
-        gfx_text_scaled((W - tw) / 2, (H - TASKBAR_H - 16 * scale) / 2, mark, color, scale);
+    wallpaper_draw(gui_get_settings()->wallpaper);
+    if (gui_get_settings()->watermark) {                /* znak i nazwa w prawym dolnym rogu */
+        int f = font_pick(32, 1, 0, FAM_SANS), x = W - theme_text_width(f, OS_NAME) - 28, y = H - TASKBAR_H - 64;
+        theme_label(f, x, y + (44 - font_height(f)) / 2, 400, OS_NAME, 0xFFFFFF, 0x0B1020);
+        theme_logo(x - 56, y, 44);
     }
     gfx_target_background(0);
 }
@@ -941,6 +1016,18 @@ void gui_apply_settings(void)
     gui_settings_save();
 }
 
+/* Czy z okna order[i] w kawalku r nic nie widac spod jednego z wyzszych okien */
+static int covered(int i, struct rect r)
+{
+    struct rect v = intersect(r, order[i]->maximized ? order[i]->r : theme_shadow_bounds(order[i]->r));
+    for (int j = i + 1; j < count; j++) {
+        struct rect in = intersect(v, client_rect(order[j]));
+        if (!order[j]->minimized && in.w == v.w && in.h == v.h)
+            return 1;
+    }
+    return 0;
+}
+
 static void compose(void)
 {
     struct rect screen = { 0, 0, W, H };
@@ -949,11 +1036,20 @@ static void compose(void)
     if (r.w <= 0 || r.h <= 0)
         return;
     gfx_set_clip(&r);
-    gfx_copy_background();
-    draw_icons();
     struct window *top = focused();
-    for (int i = 0; i < count; i++)
-        if (!order[i]->minimized)
+    int first = count - 1;                  /* okno zaslaniajace caly kawalek: nizej nic nie rysujemy */
+    for (; first >= 0; first--) {
+        struct rect in = intersect(r, client_rect(order[first]));
+        if (!order[first]->minimized && in.w == r.w && in.h == r.h)
+            break;
+    }
+    if (first < 0) {
+        gfx_copy_background();
+        draw_icons();
+        first = 0;
+    }
+    for (int i = first; i < count; i++)
+        if (!order[i]->minimized && !covered(i, r))
             draw_window(order[i], order[i] == top);
     draw_taskbar();
     if (menu_open)
@@ -986,7 +1082,7 @@ int gui_run(void)
 
     uint8_t buttons = 0;
     int mx, my, last_mx = -1, last_my = -1;
-    uint32_t last_clock = (uint32_t)-1;
+    uint32_t last_clock = (uint32_t)-1, last_shown = (uint32_t)-1;
 
     logout = 0;
     while (!quit) {
@@ -1022,6 +1118,7 @@ int gui_run(void)
                 end_resize();
             }
             buttons = ev.buttons;
+            update_hot(ev.x, ev.y);         /* okno moglo sie przesunac albo zniknac spod kursora */
         }
 
         mouse_position(&mx, &my);
@@ -1043,8 +1140,14 @@ int gui_run(void)
         uint32_t tick = timer_ticks() / (TIMER_HZ / 5);
         if (tick != last_clock) {
             last_clock = tick;
-            struct rect clock = { W - 132, H - TASKBAR_H, 132, TASKBAR_H };
-            invalidate(clock);
+            struct rtc_time t;
+            rtc_read(&t);                   /* zegar odswiezamy tylko, gdy zmienil sie napis */
+            uint32_t shown = (uint32_t)(t.day * 1440 + t.hour * 60 + t.minute) * 60 +
+                             (gui_get_settings()->seconds ? t.second : 0);
+            if (shown != last_shown) {
+                last_shown = shown;
+                invalidate(tray_rect());
+            }
             if (tick % 5 == 0)
                 for (int i = 0; i < count; i++)
                     if (order[i]->app->live)

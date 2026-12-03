@@ -8,9 +8,10 @@
 #include "keyboard.h"
 #include "heap.h"
 #include "string.h"
+#include "theme.h"
 
-#define TEXT_DARK   0x111827
-#define TEXT_MUTED  0x6B7280
+#define TEXT_DARK   (theme->text)
+#define TEXT_MUTED  (theme->text_dim)
 #define ACC_W       460
 #define ACC_H       400
 #define ROW_H       30
@@ -47,30 +48,6 @@ static void set_msg(struct accounts *a, const char *s, int ok)
     a->msg_ok = ok;
 }
 
-static void button(struct rect r, const char *label)
-{
-    gfx_gradient(r.x, r.y, r.w, r.h, 0xFFFFFF, 0xD1D5DB);
-    gfx_frame(r.x, r.y, r.w, r.h, 0x6B7280);
-    gfx_text(r.x + (r.w - gfx_text_width(label)) / 2, r.y + (r.h - 16) / 2, label, TEXT_DARK);
-}
-
-static void field(struct rect r, const struct field *f, int masked, int active)
-{
-    gfx_fill(r.x, r.y, r.w, r.h, 0xFFFFFF);
-    gfx_frame(r.x, r.y, r.w, r.h, active ? gui_accent_color() : 0x6B7280);
-    int x = r.x + 8;
-    if (masked) {
-        static const int16_t rr[4] = { 3, 3, 3, 3 };
-        for (int i = 0; i < f->n; i++, x += 11)
-            gfx_fill_round(x, r.y + (r.h - 7) / 2, 7, 7, rr, TEXT_DARK);
-    } else {
-        gfx_text(x, r.y + (r.h - 16) / 2, f->t, TEXT_DARK);
-        x += gfx_text_width(f->t);
-    }
-    if (active)
-        gfx_fill(x + 1, r.y + 5, 2, r.h - 10, TEXT_DARK);
-}
-
 /* ---------- geometria (wzgledem obszaru roboczego a) ---------- */
 
 static struct rect row_rect(struct rect a, int i)
@@ -81,7 +58,7 @@ static struct rect row_rect(struct rect a, int i)
 
 static struct rect btn_rect(struct rect a, int i)       /* 0 Dodaj, 1 Usun, 2 Haslo */
 {
-    struct rect r = { a.x + 16 + i * 106, a.y + a.h - 50, 98, 32 };
+    struct rect r = { a.x + 16 + i * 106, a.y + a.h - 50, i == 2 ? 120 : 98, 32 };
     return r;
 }
 
@@ -136,64 +113,60 @@ static int field_count(const struct accounts *a)
 static void accounts_draw(struct window *w, struct rect c)
 {
     struct accounts *a = w->state;
-    gfx_fill(c.x, c.y, c.w, c.h, 0xF3F4F6);
+    gfx_fill(c.x, c.y, c.w, c.h, theme->window_bg);
     char line[64];
     ksnprintf(line, sizeof(line), "Zalogowany: %s", user_current()[0] ? user_current() : "(konsola)");
-    gfx_text(c.x + 16, c.y + 14, line, TEXT_MUTED);
+    ui_text(c.x + 16, c.y + 14, line, TEXT_MUTED);
 
     for (int i = 0; i < users_count(); i++) {
         const struct user *u = users_get(i);
         struct rect r = row_rect(c, i);
-        gfx_fill(r.x, r.y, r.w, r.h, i == a->sel ? gui_accent_color() : 0xFFFFFF);
-        gfx_frame(r.x, r.y, r.w, r.h, 0xD1D5DB);
+        if (i == a->sel)
+            theme_select(r, theme->field_radius);
+        else
+            theme_field(r, 0);
+        theme_avatar(r.x + 6, r.y + 3, r.h - 6, u->name);
         uint32_t fg = i == a->sel ? 0xFFFFFF : TEXT_DARK;
-        gfx_text(r.x + 12, r.y + (r.h - 16) / 2, u->name, fg);
-        const char *role = u->admin ? "administrator" : "uzytkownik";
-        gfx_text(r.x + r.w - 12 - gfx_text_width(role), r.y + (r.h - 16) / 2, role,
+        ui_text(r.x + 38, r.y + (r.h - 16) / 2, u->name, fg);
+        const char *role = u->admin ? "administrator" : "użytkownik";
+        ui_text(r.x + r.w - 12 - ui_text_width(role), r.y + (r.h - 16) / 2, role,
                  i == a->sel ? 0xE5E7EB : TEXT_MUTED);
     }
-    button(btn_rect(c, 0), "Dodaj");
-    button(btn_rect(c, 1), "Usun");
-    button(btn_rect(c, 2), "Zmien haslo");
+    theme_push(btn_rect(c, 0), "Dodaj", PUSH_MAIN);
+    theme_push(btn_rect(c, 1), "Usuń", PUSH_NORMAL);
+    theme_push(btn_rect(c, 2), "Zmień hasło", PUSH_NORMAL);
     if (a->msg[0])
-        gfx_text(c.x + 16, c.y + c.h - 76, a->msg, a->msg_ok ? 0x15803D : 0xB91C1C);
+        ui_text(c.x + 16, c.y + c.h - 76, a->msg, a->msg_ok ? theme->text_ok : theme->text_error);
 
     if (a->mode == MODE_LIST)
         return;
 
     struct rect d = dlg_rect(c);
-    gfx_darken(d.x + 5, d.y + 5, d.w, d.h);
-    gfx_fill(d.x, d.y, d.w, d.h, 0xFFFFFF);
-    gfx_frame(d.x, d.y, d.w, d.h, 0x4B5563);
-    gfx_gradient(d.x + 1, d.y + 1, d.w - 2, 30, gui_accent_color(), gui_accent_dark());
     if (a->mode == MODE_ADD) {
-        gfx_text(d.x + 12, d.y + 8, "Nowe konto", 0xFFFFFF);
-        gfx_text(d.x + 20, d.y + 40 - 2 - 0, "", TEXT_MUTED);
-        static const char *const lab[2] = { "Nazwa", "Haslo" };
+        theme_panel(d, "Nowe konto");
+        static const char *const lab[2] = { "Nazwa", "Hasło" };
         for (int i = 0; i < 2; i++) {
             struct rect r = dlg_field(c, i);
-            gfx_text(r.x, r.y - 18, lab[i], TEXT_MUTED);
-            field(r, &a->f[i], i == 1, a->focus == i);
+            ui_text(r.x, r.y - 18, lab[i], TEXT_MUTED);
+            theme_input(r, a->f[i].t, i == 1, a->focus == i);
         }
         struct rect ck = dlg_check(c);
-        gfx_frame(ck.x, ck.y + 22 - 18, 16, 16, 0x6B7280);
-        if (a->admin)
-            gfx_fill(ck.x + 3, ck.y + 22 - 15, 10, 10, gui_accent_color());
-        gfx_text(ck.x + 26, ck.y + 22 - 18, "Administrator", TEXT_DARK);
+        theme_check(ck.x, ck.y + 22 - 18, a->admin);
+        ui_text(ck.x + 26, ck.y + 22 - 18, "Administrator", TEXT_DARK);
     } else {
         const struct user *u = users_get(a->sel);
-        ksnprintf(line, sizeof(line), "Haslo - %s", u ? u->name : "?");
-        gfx_text(d.x + 12, d.y + 8, line, 0xFFFFFF);
+        ksnprintf(line, sizeof(line), "Hasło - %s", u ? u->name : "?");
+        theme_panel(d, line);
         int own = changing_own(a);
         int n = field_count(a);
         for (int i = 0; i < n; i++) {
             struct rect r = dlg_field(c, i);
-            gfx_text(r.x, r.y - 18, own && i == 0 ? "Stare haslo" : "Nowe haslo", TEXT_MUTED);
-            field(r, &a->f[i], 1, a->focus == i);
+            ui_text(r.x, r.y - 18, own && i == 0 ? "Stare hasło" : "Nowe hasło", TEXT_MUTED);
+            theme_input(r, a->f[i].t, 1, a->focus == i);
         }
     }
-    button(dlg_ok(c), "OK");
-    button(dlg_cancel(c), "Anuluj");
+    theme_push(dlg_ok(c), "OK", PUSH_MAIN);
+    theme_push(dlg_cancel(c), "Anuluj", PUSH_NORMAL);
 }
 
 /* ---------- akcje ---------- */
@@ -226,10 +199,10 @@ static void submit(struct window *w)
         int own = changing_own(a);
         const struct field *nw = &a->f[own ? F_B : F_A];
         if (own && users_check(u->name, a->f[F_A].t) != USER_OK) {
-            set_msg(a, "Stare haslo jest zle", 0);
+            set_msg(a, "Stare hasło jest złe", 0);
             return;
         }
-        finish(w, users_set_password(u->name, nw->t), "Haslo zmienione");
+        finish(w, users_set_password(u->name, nw->t), "Hasło zmienione");
     }
 }
 
@@ -280,26 +253,26 @@ static void accounts_click(struct window *w, int x, int y, int dbl)
     r = btn_rect(c, 0);
     if (rect_contains(&r, x, y)) {
         if (!user_is_admin())
-            set_msg(a, "Tylko administrator moze dodawac konta", 0);
+            set_msg(a, "Tylko administrator może dodawać konta", 0);
         else
             open_dialog(w, MODE_ADD);
     }
     r = btn_rect(c, 1);
     if (rect_contains(&r, x, y) && u) {
         if (!user_is_admin())
-            set_msg(a, "Tylko administrator moze usuwac konta", 0);
+            set_msg(a, "Tylko administrator może usuwać konta", 0);
         else if (strcmp(u->name, user_current()) == 0)
-            set_msg(a, "Nie mozna usunac wlasnego konta", 0);
+            set_msg(a, "Nie można usunąć własnego konta", 0);
         else {
             char name[USER_NAME_MAX + 1];
             strcpy(name, u->name);
-            finish(w, users_remove(name), "Konto usuniete");
+            finish(w, users_remove(name), "Konto usunięte");
         }
     }
     r = btn_rect(c, 2);
     if (rect_contains(&r, x, y) && u) {
         if (!user_is_admin() && !changing_own(a))
-            set_msg(a, "Mozesz zmienic tylko swoje haslo", 0);
+            set_msg(a, "Możesz zmienić tylko swoje hasło", 0);
         else
             open_dialog(w, MODE_PASS);
     }
@@ -357,7 +330,7 @@ static void accounts_destroy(struct window *w)
 
 static const struct app accounts_app = {
     .draw = accounts_draw, .click = accounts_click, .key = accounts_key, .destroy = accounts_destroy,
-    .wants_escape = 1, .min_w = ACC_W, .min_h = ACC_H,
+    .wants_escape = 1, .icon = ICON_ACCOUNTS, .min_w = ACC_W, .min_h = ACC_H,
 };
 
 void app_open_accounts(void)

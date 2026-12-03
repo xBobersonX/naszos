@@ -469,6 +469,18 @@ void gfx_fill_round(int x, int y, int w, int h, const int16_t r[4], uint32_t col
 }
 
 /* Ramka o grubosciach b[4] (gora, prawo, dol, lewo) wokol zaokraglonego prostokata */
+void gfx_tint_round(int x, int y, int w, int h, const int16_t r[4], uint32_t color, int alpha)
+{
+    int x0 = x > clip.x ? x : clip.x, y0 = y > clip.y ? y : clip.y;
+    int x1 = x + w < clip.x + clip.w ? x + w : clip.x + clip.w;
+    int y1 = y + h < clip.y + clip.h ? y + h : clip.y + clip.h;
+    uint32_t a = (uint32_t)(alpha * 256 / 255);
+    for (int py = y0; py < y1; py++)
+        for (int px = x0; px < x1; px++)
+            blend_px(&target[py * W + px], color, !in_corner(px, py, x, y, w, h, r) ? a :
+                     a * (uint32_t)rr_cover(px, py, x, y, w, h, r) >> 8);
+}
+
 void gfx_ring_round(int x, int y, int w, int h, const int16_t r[4], const int16_t b[4], uint32_t color)
 {
     int ix = x + b[3], iy = y + b[0], iw = w - b[1] - b[3], ih = h - b[0] - b[2];

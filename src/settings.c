@@ -10,12 +10,12 @@
 #define SETTINGS_FILE "/ustawienia.cfg"
 
 const struct wallpaper gui_wallpapers[GUI_WALLPAPERS] = {
-    { "Ocean",         0x0F2744, 0x2A5C7A },
-    { "Zachod slonca", 0x3B0764, 0xEA580C },
-    { "Las",           0x052E16, 0x4D7C0F },
-    { "Noc",           0x020617, 0x312E81 },
-    { "Grafit",        0x111827, 0x4B5563 },
-    { "Malina",        0x500724, 0xDB2777 },
+    { "Zorza",          0x0A1A4A, 0x1B4F92, 0x5CC6D0, 0x5BF7B4, 0x8B5CF6, 0x0B2545, 0 },
+    { "Zachód słońca",  0x3B1A78, 0xD2477B, 0xFFB25C, 0xFFD27A, 0xFFF3C4, 0x2C1247, 1 },
+    { "Las",            0x0F6E83, 0x62BFA4, 0xF3EDB0, 0xFFF6C2, 0xFFFFFF, 0x0E4429, 1 },
+    { "Noc",            0x040616, 0x141A4A, 0x454A9E, 0x60A5FA, 0xE879F9, 0x060A1E, 0 },
+    { "Grafit",         0x1A2230, 0x475569, 0xA9B7C9, 0xE2E8F0, 0xFFFFFF, 0x141B27, 1 },
+    { "Malina",         0x43062B, 0xB01C66, 0xFF9DB5, 0xFF7AC0, 0xFFE08A, 0x35041F, 0 },
 };
 
 const struct accent gui_accents[GUI_ACCENTS] = {

@@ -27,6 +27,7 @@
 #include "vga.h"
 #include "keyboard.h"
 #include "http.h"
+#include "theme.h"
 #include "html.h"
 #include "net.h"
 #include "image.h"
@@ -430,9 +431,9 @@ static struct rect intersect(struct rect a, struct rect b)
 /* Przycisk paska narzedzi: napis ladna czcionka (UTF-8) albo znak VGA (strzalka, domek) */
 static void tool_button(struct rect c, struct rect r, const char *label, int vga, int enabled)
 {
-    uint32_t color = enabled ? COLOR_TEXT : 0xB0B4BA;
-    gfx_gradient(c.x + r.x, c.y + r.y, r.w, r.h, 0xFFFFFF, 0xE5E7EB);
-    gfx_frame(c.x + r.x, c.y + r.y, r.w, r.h, 0x9CA3AF);
+    uint32_t color = enabled ? theme->text : theme->text_off;
+    struct rect s = { c.x + r.x, c.y + r.y, r.w, r.h };
+    theme_push(s, "", enabled ? PUSH_NORMAL : PUSH_OFF);
     if (vga) {
         gfx_text(c.x + r.x + (r.w - gfx_text_width(label)) / 2, c.y + r.y + 5, label, color);
     } else {
@@ -949,16 +950,14 @@ static void browser_draw(struct window *w, struct rect c)
     struct rect rc = { 0, 0, c.w, c.h };
 
     /* Pasek narzedzi */
-    gfx_gradient(c.x, c.y, c.w, TOOLBAR_H, 0xF3F4F6, 0xE5E7EB);
+    gfx_gradient(c.x, c.y, c.w, TOOLBAR_H, theme->window_bg, theme->menu_right);
     gfx_fill(c.x, c.y + TOOLBAR_H - 1, c.w, 1, 0xD1D5DB);
     tool_button(c, back_rect(), "\x11", 1, b->nhist > 0);    /* strzalka w lewo */
     tool_button(c, home_rect(), "\x7F", 1, 1);               /* domek */
     tool_button(c, go_rect(rc), "Id\xC5\xBA", 0, 1);         /* "Idz" z kreska */
     struct rect a = addr_rect(rc);
-    gfx_fill(c.x + a.x, c.y + a.y, a.w, a.h, 0xFFFFFF);
-    gfx_frame(c.x + a.x, c.y + a.y, a.w, a.h, b->addr_focus ? gui_accent_color() : 0x9CA3AF);
-    if (b->addr_focus)
-        gfx_frame(c.x + a.x + 1, c.y + a.y + 1, a.w - 2, a.h - 2, gui_accent_color());
+    struct rect af = { c.x + a.x, c.y + a.y, a.w, a.h };
+    theme_field(af, b->addr_focus);
     {
         int vw = a.w - 16, ty = c.y + a.y + (a.h - font_height(FONT_REGULAR)) / 2;
         unsigned first = addr_first(b, vw);
@@ -1088,14 +1087,15 @@ static void update_title(struct window *w)
     struct browser *b = w->state;
     char title[48];
     if (b->job)
-        ksnprintf(title, sizeof(title), "Przegladarka - laduje...");
+        ksnprintf(title, sizeof(title), "Przeglądarka - ładuje...");
     else if (b->dom && b->dom->title[0]) {
         char ascii[96];
         utf8_to_ascii(b->dom->title, (unsigned)strlen(b->dom->title), ascii, sizeof(ascii));
-        ksnprintf(title, sizeof(title), "%s - Przegladarka", ascii);
+        ascii[30] = 0;                       /* miejsce na dopisek z nazwa programu */
+        ksnprintf(title, sizeof(title), "%s - Przeglądarka", ascii);
     }
     else
-        ksnprintf(title, sizeof(title), "Przegladarka");
+        ksnprintf(title, sizeof(title), "Przeglądarka");
     gui_set_title(w, title);
 }
 
@@ -2832,7 +2832,7 @@ static void browser_destroy(struct window *w)
 static const struct app browser_app = {
     .draw = browser_draw, .click = browser_click, .key = browser_key, .tick = browser_tick, .drag = browser_drag,
     .scroll = browser_scroll, .resize = browser_resize, .destroy = browser_destroy,
-    .wants_escape = 1, .min_w = 420, .min_h = 240,
+    .wants_escape = 1, .icon = ICON_BROWSER, .min_w = 420, .min_h = 240,
 };
 
 void app_open_browser(void)
@@ -2845,7 +2845,7 @@ void app_open_browser(void)
     int cw = gfx_width() - 200, ch = gfx_height() - 140;
     if (cw > 1000) cw = 1000;
     if (ch > 720) ch = 720;
-    struct window *w = gui_open(&browser_app, "Przegladarka", cw, ch, b);
+    struct window *w = gui_open(&browser_app, "Przeglądarka", cw, ch, b);
     if (!w) {
         kfree(b);
         return;

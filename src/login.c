@@ -2,8 +2,7 @@
  * zanim pokaze sie pulpit (i po wylogowaniu). Wymaga wlaczonej grafiki
  * (gfx_begin) - patrz gui_run().
  *
- * Caly wyglad (kolory, rozmiary) jest w stalych ponizej - latwo go potem
- * przestylowac (np. pod XP albo Windows 10), nie ruszajac logiki. */
+ * Kolory, przyciski i pola biora sie z motywu (theme.c), tu sa tylko rozmiary. */
 
 #include "login.h"
 #include "users.h"
@@ -16,27 +15,18 @@
 #include "power.h"
 #include "string.h"
 #include "kernel.h"
+#include "theme.h"
 
 /* ---------- wyglad ---------- */
-#define LG_TITLE_SCALE   3
 #define LG_TILE_W        132
 #define LG_TILE_H        176
 #define LG_TILE_GAP      16
-#define LG_AVATAR        84            /* srednica kolka z inicjalem */
+#define LG_AVATAR        84            /* srednica obrazka z inicjalem */
 #define LG_FIELD_W       230
 #define LG_FIELD_H       32
 #define LG_BTN_W         92
 #define LG_PANEL_W       400           /* panel kreatora */
-#define LG_PANEL_H       330
-#define LG_TEXT          0xFFFFFF
-#define LG_TEXT_MUTED    0xC7CCD6
-#define LG_ERROR         0xFF8A80
-#define LG_FIELD_BG      0xFFFFFF
-#define LG_FIELD_FG      0x111827
-#define LG_FIELD_BORDER  0x6B7280
-#define LG_PANEL_BG      0x1F2937
-#define LG_PANEL_BORDER  0x4B5563
-static const uint32_t lg_avatar_colors[6] = { 0x2563EB, 0x16A34A, 0xDC2626, 0x9333EA, 0xEA580C, 0x0D9488 };
+#define LG_PANEL_H       352
 
 /* ---------- stan ---------- */
 enum { FIELD_NAME, FIELD_PASS, FIELD_PASS2, FIELD_COUNT };
@@ -111,118 +101,77 @@ static struct rect wiz_button_rect(void)
 
 static struct rect power_rect(int i)       /* przyciski na dole: 0 = restart, 1 = wylacz */
 {
-    struct rect r = { W - 20 - (2 - i) * 158 + 8, H - 52, 150, 32 };
+    struct rect r = { W - 20 - (2 - i) * 178 + 8, H - 52, 170, 32 };
     return r;
 }
 
 /* ---------- rysowanie ---------- */
 
-static void draw_button(struct rect r, const char *label)
-{
-    gfx_gradient(r.x, r.y, r.w, r.h, 0xFFFFFF, 0xD1D5DB);
-    gfx_frame(r.x, r.y, r.w, r.h, LG_FIELD_BORDER);
-    gfx_text(r.x + (r.w - gfx_text_width(label)) / 2, r.y + (r.h - 16) / 2, label, LG_FIELD_FG);
-}
-
-static void draw_centered(int y, const char *s, uint32_t color)
-{
-    gfx_text((W - gfx_text_width(s)) / 2, y, s, color);
-}
-
-static void draw_field(struct rect r, const struct field *f, int masked, int active)
-{
-    gfx_fill(r.x, r.y, r.w, r.h, LG_FIELD_BG);
-    gfx_frame(r.x, r.y, r.w, r.h, active ? gui_accent_color() : LG_FIELD_BORDER);
-    if (active)
-        gfx_frame(r.x + 1, r.y + 1, r.w - 2, r.h - 2, gui_accent_color());
-    int x = r.x + 10;
-    if (masked) {
-        static const int16_t round4[4] = { 4, 4, 4, 4 };
-        for (int i = 0; i < f->n; i++) {
-            gfx_fill_round(x, r.y + (r.h - 8) / 2, 8, 8, round4, LG_FIELD_FG);
-            x += 12;
-        }
-    } else {
-        gfx_text(x, r.y + (r.h - 16) / 2, f->t, LG_FIELD_FG);
-        x += gfx_text_width(f->t);
-    }
-    if (active)
-        gfx_fill(x + 1, r.y + 6, 2, r.h - 12, LG_FIELD_FG);       /* kursor tekstu */
-}
-
-static void draw_avatar(int cx, int cy, int d, const char *name, uint32_t color)
-{
-    int16_t rr[4] = { (int16_t)(d / 2), (int16_t)(d / 2), (int16_t)(d / 2), (int16_t)(d / 2) };
-    gfx_fill_round(cx - d / 2, cy - d / 2, d, d, rr, color);
-    char s[2] = { name[0] >= 'a' && name[0] <= 'z' ? (char)(name[0] - 32) : name[0], 0 };
-    int tw = gfx_text_width(s) * 3;
-    gfx_text_scaled(cx - tw / 2, cy - 24, s, 0xFFFFFF, 3);
-}
-
-static uint32_t avatar_color(const char *name)
-{
-    unsigned h = 0;
-    for (const char *p = name; *p; p++)
-        h = h * 31 + (unsigned char)*p;
-    return lg_avatar_colors[h % 6];
-}
-
 static void draw_background(void)
 {
-    const struct wallpaper *wp = &gui_wallpapers[gui_get_settings()->wallpaper];
-    gfx_gradient(0, 0, W, H, wp->top, wp->bottom);
-    gfx_darken(0, 0, W, H);
+    gfx_copy_background();               /* tapeta policzona w login_run() */
 }
 
 static void draw_power_buttons(void)
 {
-    draw_button(power_rect(0), "Uruchom ponownie");
-    draw_button(power_rect(1), "Wylacz");
+    theme_push(power_rect(0), "Uruchom ponownie", PUSH_NORMAL);
+    theme_push(power_rect(1), "Wyłącz", PUSH_NORMAL);
+}
+
+/* Logo i nazwa nad panelem (gdy starczy miejsca) */
+static void draw_brand(int panel_y)
+{
+    int f = font_pick(48, 1, 0, FAM_SANS), tw = theme_text_width(f, OS_NAME);
+    if (panel_y < 90)
+        return;
+    int x = (W - tw - 76) / 2, y = panel_y / 2 - 30;
+    theme_logo(x, y, 60);
+    theme_label(f, x + 76, y + (60 - font_height(f)) / 2, tw, OS_NAME, 0xFFFFFF, 0x0B1020);
 }
 
 static void draw_wizard(void)
 {
     struct rect p = panel_rect();
-    gfx_darken(p.x + 6, p.y + 6, p.w, p.h);
-    gfx_fill(p.x, p.y, p.w, p.h, LG_PANEL_BG);
-    gfx_frame(p.x, p.y, p.w, p.h, LG_PANEL_BORDER);
-    gfx_gradient(p.x + 1, p.y + 1, p.w - 2, 64, gui_accent_color(), gui_accent_dark());
-    gfx_text_scaled(p.x + 24, p.y + 8, "Witaj!", LG_TEXT, 2);
-    gfx_text(p.x + 24, p.y + 42, "Utworz pierwsze konto (admin).", LG_TEXT);
-    static const char *const labels[FIELD_COUNT] = { "Nazwa uzytkownika", "Haslo", "Powtorz haslo" };
+    draw_brand(p.y);
+    theme_panel(p, "Witaj w " OS_NAME "!");
+    ui_text(p.x + 24, p.y + 46, "Utwórz pierwsze konto (administrator).", theme->text);
+    static const char *const labels[FIELD_COUNT] = { "Nazwa użytkownika", "Hasło", "Powtórz hasło" };
     for (int i = 0; i < FIELD_COUNT; i++) {
         struct rect r = wiz_field_rect(i);
-        gfx_text(r.x, r.y - 20, labels[i], LG_TEXT_MUTED);
-        draw_field(r, &fld[i], i != FIELD_NAME, focus == i);
+        ui_text(r.x, r.y - 20, labels[i], theme->text_dim);
+        theme_input(r, fld[i].t, i != FIELD_NAME, focus == i);
     }
-    draw_button(wiz_button_rect(), "Utworz konto");
+    theme_push(wiz_button_rect(), "Utwórz konto", PUSH_MAIN);
     if (message[0])
-        gfx_text(p.x + 24, p.y + p.h - 76, message, LG_ERROR);
+        ui_text(p.x + 24, p.y + p.h - 78, message, theme->text_error);
 }
 
 static void draw_login(void)
 {
     int n = users_count();
+    struct rect f = login_field_rect(), b = login_button_rect(), first = tile_rect(0);
+    struct rect p = { (first.x < f.x ? first.x : f.x) - 28, first.y - theme->title_h - 14, 0, 0 };
+    p.w = W - 2 * p.x;
+    p.h = f.y + LG_FIELD_H + 48 - p.y;
+    draw_brand(p.y);
+    theme_panel(p, n > 1 ? "Kto dziś korzysta z komputera?" : "Zaloguj się");
     for (int i = 0; i < n; i++) {
         struct rect t = tile_rect(i);
         const struct user *u = users_get(i);
-        if (i == sel) {
-            gfx_lighten(t.x, t.y, t.w, t.h);
-            gfx_frame(t.x, t.y, t.w, t.h, gui_accent_color());
-        }
-        draw_avatar(t.x + t.w / 2, t.y + 24 + LG_AVATAR / 2, LG_AVATAR, u->name, avatar_color(u->name));
-        int nw = gfx_text_width(u->name);
-        gfx_text(t.x + (t.w - nw) / 2, t.y + LG_AVATAR + 40, u->name, LG_TEXT);
-        const char *role = u->admin ? "administrator" : "uzytkownik";
-        gfx_text(t.x + (t.w - gfx_text_width(role)) / 2, t.y + LG_AVATAR + 60, role, LG_TEXT_MUTED);
+        if (i == sel)
+            theme_select(t, 10);
+        theme_avatar(t.x + (t.w - LG_AVATAR) / 2, t.y + 20, LG_AVATAR, u->name);
+        struct rect line = { t.x, t.y + LG_AVATAR + 32, t.w, 22 };
+        theme_text_center(FONT_BOLD, line, u->name, i == sel ? theme->title_text : theme->text);
+        line.y += 22;
+        theme_text_center(FONT_SMALL, line, u->admin ? "administrator" : "użytkownik",
+                          i == sel ? theme->title_text : theme->text_dim);
     }
-    gfx_text_scaled((W - gfx_text_width(OS_NAME) * LG_TITLE_SCALE) / 2, 40, OS_NAME, LG_TEXT, LG_TITLE_SCALE);
-    struct rect f = login_field_rect();
-    gfx_text(f.x, f.y - 20, "Haslo", LG_TEXT_MUTED);
-    draw_field(f, &fld[FIELD_PASS], 1, 1);
-    draw_button(login_button_rect(), "Zaloguj");
-    if (message[0])
-        draw_centered(f.y + LG_FIELD_H + 16, message, LG_ERROR);
+    ui_text(f.x, f.y - 20, "Hasło", theme->text_dim);
+    theme_input(f, fld[FIELD_PASS].t, 1, 1);
+    theme_push(b, "Zaloguj", PUSH_MAIN);
+    struct rect line = { p.x, f.y + LG_FIELD_H + 12, p.w, 20 };
+    theme_text_center(FONT_REGULAR, line, message, theme->text_error);
 }
 
 static void draw_all(void)
@@ -253,24 +202,24 @@ static int try_login(void)
     fld[FIELD_PASS].t[0] = 0;
     fld[FIELD_PASS].n = 0;
     timer_sleep(700);                    /* zgadywanie hasel nie moze byc szybkie */
-    set_message("Zle haslo - sprobuj jeszcze raz");
+    set_message("Złe hasło - spróbuj jeszcze raz");
     return 0;
 }
 
 static int try_create(void)
 {
     if (!users_name_ok(fld[FIELD_NAME].t)) {
-        set_message("Nazwa: 1-16 znakow, litery, cyfry, _");
+        set_message("Nazwa: 1-16 znaków, litery, cyfry, _");
         focus = FIELD_NAME;
         return 0;
     }
     if (fld[FIELD_PASS].n < 1) {
-        set_message("Haslo nie moze byc puste");
+        set_message("Hasło nie może być puste");
         focus = FIELD_PASS;
         return 0;
     }
     if (strcmp(fld[FIELD_PASS].t, fld[FIELD_PASS2].t) != 0) {
-        set_message("Hasla nie sa takie same");
+        set_message("Hasła nie są takie same");
         fld[FIELD_PASS2].t[0] = 0;
         fld[FIELD_PASS2].n = 0;
         focus = FIELD_PASS2;
@@ -392,6 +341,10 @@ void login_run(void)
     clear_fields();
     message[0] = 0;
     need_draw = 1;
+    gfx_set_clip(0);
+    gfx_target_background(1);
+    wallpaper_draw(gui_get_settings()->wallpaper);
+    gfx_target_background(0);
 
     struct mouse_event ev;
     while (mouse_poll_event(&ev))

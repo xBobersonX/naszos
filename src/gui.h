@@ -2,6 +2,7 @@
 #define GUI_H
 
 #include "gfx.h"
+#include "icons.h"
 
 /* Pulpit z oknami. gui_run() pokazuje pulpit i wraca, gdy uzytkownik wybierze
  * "Tryb tekstowy" (albo gdy nie ma trybu graficznego - wtedy zwraca 0). */
@@ -22,6 +23,7 @@ struct app {
     void (*drag)(struct window *w, int x, int y, int released);  /* ruch z wcisnietym lewym przyciskiem po click (np. zaznaczanie) */
     int live;                            /* odswiezaj co sekunde (np. zegar) */
     int wants_escape;                    /* Esc trafia do programu zamiast zamykac okno */
+    int icon;                            /* ICON_... z icons.h: belka okna i pasek zadan */
     int min_w, min_h;                    /* najmniejszy obszar roboczy przy zmianie rozmiaru */
 };
 
@@ -35,8 +37,6 @@ struct window {
     const struct app *app;
     void *state;
 };
-
-#define GUI_TITLE_H 26
 
 struct window *gui_open(const struct app *app, const char *title, int w, int h, void *state);
 void gui_close(struct window *w);
@@ -58,7 +58,13 @@ struct gui_settings {
     int sound;                           /* dzwieki z glosniczka */
 };
 
-struct wallpaper { const char *name; uint32_t top, bottom; };
+/* Tapeta: kolory nieba (gora, srodek, horyzont), blasku i gor; rysuje ja src/scene.c.
+ * sun = 1: slonce (glow1 poswiata, glow2 tarcza), 0: gwiazdy i zorza (glow1 -> glow2) */
+struct wallpaper { const char *name; uint32_t top, mid, bottom, glow1, glow2, hills; int sun; };
+#define WALLPAPER_PREVIEW_W 160
+#define WALLPAPER_PREVIEW_H 70
+void wallpaper_draw(int index);                        /* na caly ekran */
+void wallpaper_preview(int index, struct rect r);      /* miniaturka */
 struct accent    { const char *name; uint32_t light, dark; };
 
 #define GUI_WALLPAPERS 6
