@@ -119,8 +119,13 @@ if ($Run) {
                   # Karta sieciowa RTL8139 podlaczona do "wirtualnego routera" QEMU:
                   # NaszOS dostaje adres 10.0.2.15, a ruch idzie do internetu przez Windowsa
                   '-netdev', 'user,id=siec0', '-device', 'rtl8139,netdev=siec0')
-    if ($programs) {
-        $qemuArgs += @('-initrd', ($programs -join ','))   # programy .exe jako moduly Multiboot
+    # Programy linuksowe (np. busybox) z folderu linux-bin tez trafiaja do /programy
+    $modules = @($programs)
+    if (Test-Path linux-bin) {
+        $modules += @(Get-ChildItem linux-bin -File | ForEach-Object { "linux-bin/$($_.Name)" })
+    }
+    if ($modules) {
+        $qemuArgs += @('-initrd', ($modules -join ','))   # programy jako moduly Multiboot
     }
     $fullscreen = $false
     if ($Okno) {

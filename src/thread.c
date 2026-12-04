@@ -24,6 +24,7 @@ struct thread {
     uint64_t dir;               /* tablica stron PML4 (0 = kernela) */
     void *process;              /* program uzytkownika dzialajacy w tym zadaniu */
     uint64_t rsp0;              /* stos kernela dla przerwan z programu (TSS) */
+    uint64_t fs_base;           /* rejestr FS programu linuksowego (TLS) */
     /* Stan koprocesora i rejestrow SSE (fxsave) - liczby zmiennoprzecinkowe
      * JavaScriptu. Musi byc wyrownany do 16 bajtow. */
     uint8_t fpu[512] __attribute__((aligned(16)));
@@ -100,8 +101,22 @@ int thread_create(void (*fn)(void *), void *arg, struct console *con)
     t->dir = 0;
     t->process = 0;
     t->rsp0 = 0;
+    t->fs_base = 0;
     t->state = T_READY;
     return id;
+}
+
+static void write_fs_base(uint64_t v)
+{
+    __asm__ volatile ("wrmsr" : : "c"(0xC0000100u), "a"((uint32_t)v), "d"((uint32_t)(v >> 32)));
+}
+
+void thread_set_fs_base(uint64_t base)
+{
+    unsigned long flags = irq_save();
+    threads[current].fs_base = base;
+    write_fs_base(base);
+    irq_restore(flags);
 }
 
 void thread_yield(void)
@@ -125,6 +140,8 @@ void thread_yield(void)
         paging_switch(threads[next].dir);
         if (threads[next].rsp0)             /* stos kernela dla przerwan z ring 3 */
             gdt_set_kernel_stack(threads[next].rsp0);
+        if (threads[next].fs_base != threads[prev].fs_base)
+            write_fs_base(threads[next].fs_base);
         /* Rejestry FPU/SSE nie sa zapisywane przez context_switch - zapisujemy
          * je tu, a po powrocie do tego zadania przywracamy. Przerwania nie
          * uzywaja SSE (kernel kompilowany z -mno-sse), wiec to wystarcza. */

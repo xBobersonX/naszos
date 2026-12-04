@@ -8,3 +8,4 @@ build/
 # Obrazy dyskow
 *.img
 .venv/
+linux-bin/

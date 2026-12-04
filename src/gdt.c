@@ -60,7 +60,12 @@ void gdt_init(void)
     __asm__ volatile ("ltr %w0" : : "r"(GDT_TSS));
 }
 
+/* Ten sam stos dla wejscia przez "syscall" (usermode.S) - tam procesor sam
+ * nie zmienia stosu, wiec bierzemy go z tej zmiennej */
+uint64_t syscall_kernel_stack;
+
 void gdt_set_kernel_stack(uint64_t rsp0)
 {
     tss.rsp0 = rsp0;
+    syscall_kernel_stack = rsp0;
 }

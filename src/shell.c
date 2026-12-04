@@ -353,14 +353,19 @@ static void cmd_run(char *args)
 {
     char path[FS_PATH_MAX];
     if (!*args) {
-        vga_write("Uzycie: run <program>, np. run kalkulator  (programy sa w /programy)\n");
+        vga_write("Uzycie: run <program> [argumenty], np. run kalkulator  (programy sa w /programy)\n");
         return;
     }
+    char *rest = args;
+    while (*rest && *rest != ' ')
+        rest++;
+    if (*rest)
+        *rest++ = '\0';
     if (!find_program(args, path, sizeof(path))) {
         kprintf("run: nie znaleziono programu '%s' (zobacz: ls /programy)\n", args);
         return;
     }
-    process_run_and_wait(path);
+    process_run_and_wait(path, rest);
 }
 
 static void cmd_snake(char *args)
@@ -420,6 +425,7 @@ static const struct command commands[] = {
     { "beep",     "dzwiek, np. beep 440 500",    cmd_beep },
     { "melodia",  "zagraj melodie",              cmd_melodia },
     { "run",      "uruchom program .exe",        cmd_run },
+    { "linux",    "program linuksowy: linux plik arg", cmd_run },
     { "siec",     "ustawienia sieci (IP, MAC)",  cmd_siec },
     { "ping",     "ping google.com",             cmd_ping },
     { "dns",      "adres IP dla nazwy",          cmd_dns },
@@ -656,7 +662,7 @@ static void execute(char *line)
     /* Nie ma takiej komendy - moze to program: "kalkulator" -> /programy/kalkulator.exe */
     char path[FS_PATH_MAX];
     if (find_program(line, path, sizeof(path))) {
-        process_run_and_wait(path);
+        process_run_and_wait(path, args);
         return;
     }
 

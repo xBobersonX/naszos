@@ -25,6 +25,8 @@ void thread_preempt(void);
 /* Program uzytkownika w biezacym zadaniu: jego katalog stron (0 = kernela) */
 void thread_set_address_space(uint64_t dir, void *process);
 void *thread_process(void);
+/* Rejestr FS biezacego zadania (adres musi byc sprawdzony przez wolajacego) */
+void thread_set_fs_base(uint64_t base);
 /* Stos kernela, na ktory procesor przechodzi przy przerwaniu z programu.
  * Musi lezec PONIZEJ ramek funkcji, ktore uruchomily program - inaczej
  * kazde wywolanie systemowe by je nadpisalo. */

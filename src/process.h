@@ -19,10 +19,15 @@ void process_init(void);
 #define PROCESS_ENOMEM   -1002
 #define PROCESS_CRASHED  -1003
 #define PROCESS_KILLED   -1004
+#define PROCESS_EDYNAMIC -1005
+#define PROCESS_ENOTPIE  -1006
 int process_run(const char *path, const char **error);
 
+/* To samo z argumentami (uzywaja ich programy linuksowe) */
+int process_run_args(const char *path, const char *args, const char **error);
+
 /* Uruchamia program w nowym zadaniu z ta sama konsola i czeka (powloka) */
-int process_run_and_wait(const char *path);
+int process_run_and_wait(const char *path, const char *args);
 
 /* Z obslugi przerwan: wyjatek w programie - zamyka go (nie wraca) */
 void process_fault(struct regs *r, const char *what);

@@ -160,6 +160,18 @@ int paging_map_user(uint64_t dir, uint64_t vaddr)
     return 1;
 }
 
+void paging_unmap_user(uint64_t dir, uint64_t vaddr)
+{
+    if (vaddr < USER_BASE || vaddr >= USER_END)
+        return;
+    uint64_t *pte = user_pte(dir, vaddr, 0);
+    if (!pte || !(*pte & PTE_PRESENT))
+        return;
+    pmm_free(*pte & PTE_ADDR);
+    *pte = 0;
+    __asm__ volatile ("invlpg (%0)" : : "r"(vaddr) : "memory");
+}
+
 int paging_user_range_ok(uint64_t dir, uint64_t ptr, uint64_t len)
 {
     if (ptr < USER_BASE || ptr >= USER_END || len > USER_END - ptr)

@@ -7,6 +7,8 @@
  * wracamy do process_run przez kjmp_go (jak longjmp) i sprzatamy. */
 
 #include "process.h"
+#include "process_int.h"
+#include "linux.h"
 #include "paging.h"
 #include "thread.h"
 #include "idt.h"
@@ -30,14 +32,6 @@ enum {
     SYS_EXIT, SYS_WRITE, SYS_GETKEY, SYS_POLLKEY, SYS_SLEEP, SYS_TIME,
     SYS_CANVAS_OPEN, SYS_CANVAS_FILL, SYS_CANVAS_TEXT, SYS_CANVAS_SHOW,
     SYS_RANDOM, SYS_MOUSE, SYS_SETCOLOR, SYS_CLEAR,
-};
-
-struct process {
-    uint64_t dir;
-    uint64_t jmp[8];            /* miejsce powrotu do process_run (kjmp_set) */
-    int exit_code;
-    const char *error;
-    uint64_t fault_addr;
 };
 
 extern void enter_user(uint64_t entry, uint64_t stack);
@@ -107,53 +101,72 @@ static void free_canvas(struct console *c)
     c->dirty = 1;
 }
 
+static const char *error_text(int err)
+{
+    switch (err) {
+    case PROCESS_ENOFILE:  return "nie ma takiego programu";
+    case PROCESS_ENOMEM:   return "brak pamieci na uruchomienie programu";
+    case PROCESS_EDYNAMIC: return "program linuksowy z bibliotekami dynamicznymi - dzialaja tylko statyczne";
+    case PROCESS_ENOTPIE:  return "program linuksowy ze stalym adresem (nie PIE) - zbuduj go jako static-PIE";
+    default:               return "to nie jest program NaszOS ani Linux x86-64 (zly format pliku)";
+    }
+}
+
 int process_run(const char *path, const char **error)
 {
-    static const char *const messages[] = {
-        "nie ma takiego programu", "to nie jest program NaszOS (zly format pliku)",
-        "brak pamieci na uruchomienie programu",
-    };
+    return process_run_args(path, "", error);
+}
+
+int process_run_args(const char *path, const char *args, const char **error)
+{
     *error = 0;
 
     struct fs_node *cwd = fs_node_valid(con_cur->cwd) ? con_cur->cwd : fs_root();
     struct fs_node *f;
     if (fs_lookup(cwd, path, &f) != FS_OK || f->is_dir) {
-        *error = messages[0];
+        *error = error_text(PROCESS_ENOFILE);
         return PROCESS_ENOFILE;
     }
 
     struct process *p = kzalloc(sizeof(*p));
     if (!p || !(p->dir = paging_new_dir())) {
         kfree(p);
-        *error = messages[2];
+        *error = error_text(PROCESS_ENOMEM);
         return PROCESS_ENOMEM;
     }
     thread_set_address_space(p->dir, p);
 
-    uint64_t entry = 0;
-    int err = load_elf(p, (const uint8_t *)f->data, f->size, &entry);
-    for (uint64_t page = STACK_BOTTOM; !err && page < USER_END; page += PAGE_SIZE)
-        if (!paging_map_user(p->dir, page))
-            err = PROCESS_ENOMEM;
+    uint64_t entry = 0, stack = USER_END - 8;   /* rsp = 8 mod 16, jak po "call" */
+    int err;
+    if (linux_is_elf((const uint8_t *)f->data, f->size)) {
+        err = linux_load(p, (const uint8_t *)f->data, f->size, path, args, &entry, &stack);
+    } else {
+        err = load_elf(p, (const uint8_t *)f->data, f->size, &entry);
+        for (uint64_t page = STACK_BOTTOM; !err && page < USER_END; page += PAGE_SIZE)
+            if (!paging_map_user(p->dir, page))
+                err = PROCESS_ENOMEM;
+    }
 
     if (!err && kjmp_set(p->jmp) == 0) {
         /* Przerwania z programu dostana stos ponizej tej funkcji (nie nadpisza jej ramki) */
         uint64_t rsp;
         __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
         thread_set_user_kernel_stack((rsp - 64) & ~15ull);  /* wyrownany do 16 */
-        enter_user(entry, USER_END - 8);    /* rsp = 8 mod 16, jak po "call" */   /* tu program startuje; wracamy przez kjmp_go */
+        enter_user(entry, stack);           /* tu program startuje; wracamy przez kjmp_go */
     }
 
     /* Koniec programu (albo blad ladowania) - sprzatamy */
     __asm__ volatile ("sti");
     p = thread_process();
     thread_set_user_kernel_stack(0);
+    thread_set_fs_base(0);
+    linux_cleanup(p);
     thread_set_address_space(0, 0);
     paging_free_dir(p->dir);
     free_canvas(con_cur);
     int code = err ? err : p->exit_code;
     if (err)
-        *error = messages[err == PROCESS_EFORMAT ? 1 : 2];
+        *error = error_text(err);
     else
         *error = p->error;
     kfree(p);
@@ -161,7 +174,7 @@ int process_run(const char *path, const char **error)
 }
 
 /* Konczy biezacy program - wraca do process_run (nie wraca tutaj) */
-static void __attribute__((noreturn)) finish(int code, const char *error)
+void process_finish(int code, const char *error)
 {
     struct process *p = thread_process();
     p->exit_code = code;
@@ -183,14 +196,14 @@ void process_fault(struct regs *r, const char *what)
         kprintf(" pod adresem 0x%lx", p->fault_addr);
     kprintf(" (RIP=0x%lx)]\n", r->rip);
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
-    finish(PROCESS_CRASHED, what);
+    process_finish(PROCESS_CRASHED, what);
 }
 
 /* Z przerwania zegara, gdy przerwany zostal program */
 void process_tick(void)
 {
     if (con_cur->closed)                 /* okno programu zamkniete - konczymy go */
-        finish(PROCESS_KILLED, 0);
+        process_finish(PROCESS_KILLED, 0);
     thread_preempt();
 }
 
@@ -203,11 +216,11 @@ static int user_ok(uint64_t ptr, uint64_t len)
 }
 
 /* Klawisze dla programu: pomijamy wewnetrzne (klik terminala, odswiezenie) */
-static int program_poll_key(void)
+int process_poll_key(void)
 {
     for (;;) {
         if (con_cur->closed)
-            finish(PROCESS_KILLED, 0);
+            process_finish(PROCESS_KILLED, 0);
         int k = keyboard_poll();
         if (k != KEY_MOUSE_LEFT && k != KEY_REFRESH)
             return k;
@@ -248,12 +261,13 @@ static void syscall_handler(struct regs *r)
 {
     __asm__ volatile ("sti");            /* uslugi moga czekac - przerwania musza dzialac */
     struct console *c = con_cur;
-    if (!thread_process()) {
-        r->rax = (uint64_t)-1;
+    struct process *p = thread_process();
+    if (!p || p->lx) {                   /* programy linuksowe uzywaja "syscall" */
+        r->rax = (uint64_t)-38;          /* -ENOSYS */
         return;
     }
     if (c->closed)
-        finish(PROCESS_KILLED, 0);
+        process_finish(PROCESS_KILLED, 0);
 
     /* Argumenty: wskazniki maja 64 bity, liczby uzywamy jako 32-bitowe */
     uint64_t a = r->rdi, b = r->rsi, d = r->rdx, e = r->r10, f = r->r8;
@@ -261,7 +275,7 @@ static void syscall_handler(struct regs *r)
 
     switch (r->rax) {
     case SYS_EXIT:
-        finish((int32_t)a, 0);
+        process_finish((int32_t)a, 0);
     case SYS_WRITE:
         if (b > 65536 || !user_ok(a, b)) {
             result = -1;
@@ -273,19 +287,19 @@ static void syscall_handler(struct regs *r)
         break;
     case SYS_GETKEY: {
         int k;
-        while ((k = program_poll_key()) < 0)
+        while ((k = process_poll_key()) < 0)
             cpu_idle();
         result = k;
         break;
     }
     case SYS_POLLKEY:
-        result = program_poll_key();
+        result = process_poll_key();
         break;
     case SYS_SLEEP: {
         uint32_t end = timer_ticks() + (uint32_t)(((a > 60000 ? 60000 : a) * TIMER_HZ + 999) / 1000);
         while ((int32_t)(end - timer_ticks()) > 0) {
             if (c->closed)
-                finish(PROCESS_KILLED, 0);
+                process_finish(PROCESS_KILLED, 0);
             cpu_idle();
         }
         break;
@@ -353,12 +367,14 @@ static void syscall_handler(struct regs *r)
 void process_init(void)
 {
     interrupt_register(0x80, syscall_handler);
+    linux_init();
 }
 
 /* ---------- uruchamianie z powloki ---------- */
 
 struct run_request {
     const char *path;
+    const char *args;
     const char *error;
     int code;
     volatile int done;
@@ -367,13 +383,13 @@ struct run_request {
 static void run_thread(void *arg)
 {
     struct run_request *req = arg;
-    req->code = process_run(req->path, &req->error);
+    req->code = process_run_args(req->path, req->args, &req->error);
     req->done = 1;
 }
 
-int process_run_and_wait(const char *path)
+int process_run_and_wait(const char *path, const char *args)
 {
-    struct run_request req = { .path = path };
+    struct run_request req = { .path = path, .args = args };
     if (thread_create(run_thread, &req, con_cur) < 0) {
         vga_write("Nie mozna uruchomic programu: za duzo dzialajacych zadan.\n");
         return PROCESS_ENOMEM;

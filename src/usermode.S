@@ -20,6 +20,75 @@ enter_user:
     pushq %rax                  /* RFLAGS */
     pushq $0x1B                 /* CS: kod uzytkownika (0x18 | ring 3), 64-bitowy */
     pushq %rdi                  /* RIP */
+    /* Program dostaje wyzerowane rejestry (Linux wymaga RDX = 0 przy starcie) */
+    xor %eax, %eax
+    xor %ebx, %ebx
+    xor %ecx, %ecx
+    xor %edx, %edx
+    xor %esi, %esi
+    xor %edi, %edi
+    xor %ebp, %ebp
+    xor %r8d, %r8d
+    xor %r9d, %r9d
+    xor %r10d, %r10d
+    xor %r11d, %r11d
+    xor %r12d, %r12d
+    xor %r13d, %r13d
+    xor %r14d, %r14d
+    xor %r15d, %r15d
+    iretq
+
+/* Wejscie przez instrukcje "syscall" (programy linuksowe). Procesor zapisal
+ * RIP w RCX i RFLAGS w R11, wylaczyl przerwania (MSR FMASK), ale stos to
+ * nadal stos programu. Przechodzimy na stos kernela i budujemy taka sama
+ * ramke "struct regs", jak przy przerwaniu. Wracamy przez iretq - rozkaz
+ * sysret wymaga innego ukladu GDT i ma pulapki z adresami niekanonicznymi. */
+.global syscall_entry
+syscall_entry:
+    mov %rsp, syscall_user_rsp(%rip)    /* jeden procesor, przerwania wylaczone */
+    mov syscall_kernel_stack(%rip), %rsp
+    pushq $0x23                         /* SS */
+    pushq syscall_user_rsp(%rip)        /* RSP */
+    pushq %r11                          /* RFLAGS */
+    pushq $0x1B                         /* CS */
+    pushq %rcx                          /* RIP */
+    pushq $0                            /* kod bledu */
+    pushq $256                          /* "numer przerwania" */
+    pushq %rax
+    pushq %rbx
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %rbp
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    cld
+    mov %rsp, %rdi                      /* struct regs * (stos wyrownany do 16) */
+    call linux_syscall
+    cli
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    add $16, %rsp
     iretq
 
 /* int kjmp_set(uint64_t buf[8]) - zapamietuje miejsce w kernelu (jak setjmp).
@@ -53,3 +122,8 @@ kjmp_go:
     mov 40(%rdi), %r15
     mov 48(%rdi), %rsp
     jmp *56(%rdi)
+
+.section .bss
+.align 8
+syscall_user_rsp:
+    .skip 8

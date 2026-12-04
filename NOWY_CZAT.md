@@ -142,3 +142,11 @@ minmax, repeat(N, ...), repeat(auto-fill/auto-fit, ...)), `gap`/`row-gap`/`grid-
 `layout_grid` w layout.c; wiersze wyrownane do najwyzszego (drugie przejscie z chwilowa wysokoscia).
 Brak: `grid-template-rows`, `grid-template-areas`, `grid-row`, `grid-auto-flow: column`, justify/align-items.
 Test: `tools/test/www/grid.html`.
+
+## Programy linuksowe (src/linux.c)
+
+- Statyczne ELF-y x86-64 typu static-PIE (ET_DYN) ładowane pod `USER_BASE + 4 MiB`; ET_EXEC i dynamiczne dają czytelny błąd.
+- Wejście przez `syscall` (`syscall_entry` w usermode.S, powrót przez `iretq`), numery i -errno jak w Linuksie; TLS przez `arch_prctl`, FS zapisywany w thread.c.
+- Uruchamianie: `busybox ls /` (plik w /programy) albo `linux <plik> argumenty`. Pliki z folderu `linux-bin\` (poza gitem) trafiają do /programy jak moduły.
+- Test: `.\tools\test\linux\build.ps1`, w NaszOS `ltest a b`, `ltest crash`, `ltest kernel`. Nieznane wywołania widać w `-debugcon file:debug.txt`.
+- Brak: fork/execve, potoki, sygnały, biblioteki dynamiczne, sieć, mmap plików.

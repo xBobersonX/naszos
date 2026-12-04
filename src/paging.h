@@ -25,6 +25,9 @@ void paging_free_dir(uint64_t dir);        /* razem ze stronami programu */
 /* Mapuje wyzerowana strone pod adresem vaddr (w obszarze uzytkownika). 1 = OK */
 int paging_map_user(uint64_t dir, uint64_t vaddr);
 
+/* Usuwa strone programu (jesli byla) i zwalnia jej ramke */
+void paging_unmap_user(uint64_t dir, uint64_t vaddr);
+
 /* Czy [ptr, ptr+len) lezy w pamieci biezacego programu (zmapowanej)? */
 int paging_user_range_ok(uint64_t dir, uint64_t ptr, uint64_t len);
 
