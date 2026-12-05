@@ -1,0 +1,9 @@
+echo ala > a.txt
+echo ola > b.log
+echo T1; ls | grep txt
+echo T2; cat a.txt | wc -l
+echo T3 $(echo wynik | wc -c)
+echo T4; cat /programy/busybox | wc -c
+echo T5; yes | head -n 2
+echo T6; ls | grep -v zzz | sort | wc -l
+echo KONIEC1

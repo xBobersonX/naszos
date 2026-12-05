@@ -33,7 +33,7 @@ int process_run_and_wait(const char *path, const char *args);
 void process_fault(struct regs *r, const char *what);
 /* Z przerwania zegara, gdy przerwany zostal program: zamkniete okno konczy
  * program, a po kilku tyknieciach procesor dostaja inne zadania */
-void process_tick(void);
+void process_tick(struct regs *r);
 
 /* Programy dostarczone przez bootloader (moduly) -> /programy */
 struct multiboot_info;

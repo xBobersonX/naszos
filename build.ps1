@@ -124,6 +124,10 @@ if ($Run) {
     if (Test-Path linux-bin) {
         $modules += @(Get-ChildItem linux-bin -File | ForEach-Object { "linux-bin/$($_.Name)" })
     }
+    # Przykladowe skrypty Lua (maja sens tylko, gdy zbudowany jest interpreter)
+    if (Test-Path linux-bin\lua) {
+        $modules += @('zgadywanka', 'dziennik' | ForEach-Object { "tools/lua/przyklady/$_.lua" })
+    }
     if ($modules) {
         $qemuArgs += @('-initrd', ($modules -join ','))   # programy jako moduly Multiboot
     }

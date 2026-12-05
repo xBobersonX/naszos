@@ -149,4 +149,35 @@ Test: `tools/test/www/grid.html`.
 - Wejście przez `syscall` (`syscall_entry` w usermode.S, powrót przez `iretq`), numery i -errno jak w Linuksie; TLS przez `arch_prctl`, FS zapisywany w thread.c.
 - Uruchamianie: `busybox ls /` (plik w /programy) albo `linux <plik> argumenty`. Pliki z folderu `linux-bin\` (poza gitem) trafiają do /programy jak moduły.
 - Test: `.\tools\test\linux\build.ps1`, w NaszOS `ltest a b`, `ltest crash`, `ltest kernel`. Nieznane wywołania widać w `-debugcon file:debug.txt`.
-- Brak: fork/execve, potoki, sygnały, biblioteki dynamiczne, sieć, mmap plików.
+- Brak: sterowanie zadaniami, biblioteki dynamiczne, sieć, mmap plików.
+
+### Lua (zrobione, część 1 z 2)
+- Lua 5.4.9 ze źródeł z lua.org (MIT), budowana gcc w WSL jako static-PIE (glibc): `.\tools\lua\build.ps1` → `linux-bin\lua`. Archiwum `lua-5.4.9.tar.gz` leży w `build\lua\` (poza gitem; po skasowaniu `build` trzeba pobrać ponownie, suma SHA-256 sprawdzana w `build.sh`).
+- `lua plik.lua`, samo `lua` = tryb interaktywny (wyjście: Ctrl+D albo `os.exit()`; Ctrl+C przy wpisywaniu też zamyka). Przykłady: `lua /programy/zgadywanka.lua`, `lua /programy/dziennik.lua` (źródła w `tools/lua/przyklady`, testy w `tools/lua/test` – nie trafiają do /programy).
+- W linux.c doszło: ioctl TCGETS2/TCSETS2 (nowe glibc; bez tego `isatty` = fałsz), czas procesora dla `os.clock` (`cpu_ticks`, co 10 ms), limit pamięci – program dostaje ENOMEM, gdy zostałoby mniej niż 32 MiB wolnego RAM-u; linia wpisywana do 1023 znaków.
+- Sprawdzone w QEMU (tryb tekstowy i Terminal na pulpicie): print, io.read, io.open (r, w, a, r+, seek), io.lines, os.remove, os.time/date, os.clock, math.random, brak pamięci, REPL z Backspace; ltest, pilka, witaj, busybox ls/grep/wc/echo.
+- Nie działa: `os.rename` (brak rename) i strzałki w REPL. `io.popen` i `os.execute` działają od części 2b, a Ctrl+C przerywa pętle od części 2c.
+
+### Powłoka `busybox sh` – część 2 podzielona na 2a / 2b / 2c (każda po OK użytkownika)
+**2a – procesy (zrobione):**
+- `linux_proc.c`: tablica 16 procesów, `fork`/`vfork`/`clone` (zawsze kopia pamięci, bez wątków), `wait4` z zombie i sierotami; program z powłoki NaszOS czeka na wszystko, co po sobie zostawił.
+- `execve` w `linux.c` (nieudane zostawia stary program), `/proc/self/exe`, polecenia BusyBoksa widoczne jako `/bin/<nazwa>` (lista `applets`), `PATH=/programy:/bin`.
+- Deskryptory wskazują wspólne obiekty `struct file` z licznikiem (wspólna pozycja), `dup/dup2/dup3`, `fcntl` z FD_CLOEXEC; terminal (`struct tty`) wspólny dla rodziny; `poll`/`ppoll`.
+- Jedyny sygnał w 2a (pełniejsze w 2c): SIGCHLD dostarczany w `rt_sigsuspend` (potrzebne dla `wait` w powłoce).
+- Sprawdzone w QEMU: `busybox sh` (tekst i Terminal na pulpicie): `a && b`, `||`, `for`, `>`, `>>`, `<`, `2>`, `( )`, `&` + `wait`, `ls`, `cat`; 2 x 120 procesów z pętli (`tools/lua/test/petla`) – wolna pamięć bez zmian; zamknięcie okna z działającym `sleep`; ltest (w tym crash i kernel), lua, witaj, pilka.
+- Ograniczenia: programów NaszOS (np. `witaj`) nie da się uruchomić z `sh`; skryptów z `#!` i `ps` (/proc) brak; powłoka pisze „job control turned off”.
+
+**2b – potoki (zrobione):**
+- Po ludzku: `a | b` działa – wyjście jednego programu płynie do drugiego przez bufor w pamięci systemu.
+- Technicznie: `linux_pipe.c` (bufor 64 KiB, najwyżej 64 potoki naraz, zapisy do 4096 B w całości, czekanie na dane/miejsce, koniec danych po zamknięciu ostatniego piszącego, EPIPE), `pipe`/`pipe2` (O_CLOEXEC, O_NONBLOCK), `poll`; SIGPIPE: domyślnie zabija program (w powłoce status 141), zignorowany daje tylko EPIPE.
+- Sprawdzone w QEMU bez okna: `ls | grep txt`, `cat plik | wc -l`, `$(...)`, `yes | head`, `seq 100000 | head -n 1`, trzy potoki w ciągu, `<<` (here-doc), potok do `lua`; w Terminalu na pulpicie także zamknięcie okna w trakcie `sleep 100 | cat`. Lua: `io.popen` i `os.execute` teraz działają.
+- Pamięć: seria `tools/lua/test/seria` (60 x `$(echo b | cat | wc -c)` i `yes | head`) powtórzona – wolne ramki i przydzielona sterta bez zmian. Seria trwa ok. 22 s (ok. 0,07 s na proces; zadanie czekające w trybie tekstowym usypia procesor do tyknięcia zegara).
+- Testy: `tools/lua/test/potoki`, `potoki2`, `seria`, `popen.lua` (jako moduły QEMU, `busybox sh /programy/potoki`).
+
+**2c – Ctrl+C i odporność (zrobione):**
+- Po ludzku: Ctrl+C zatrzymuje działający program (także pętlę bez końca), a powłoka i terminal zostają. W linii poleceń `ash` Ctrl+C nic nie robi (tak zachowuje się ten BusyBox) – wpisany tekst kasuje Ctrl+U.
+- Technicznie: `linux_signal.c` – sygnały z własną obsługą (ramka na stosie programu z rejestrami i FPU, `rt_sigreturn`, maska `rt_sigprocmask`, SA_RESTART dla read/write/wait4), dostarczane po wywołaniu systemowym, w pętlach czekania i z przerwania zegara. Ctrl+C przy włączonym ISIG wysyła SIGINT wszystkim procesom z jednego uruchomienia; `kill`/`tgkill` (pid -1 i ujemne = ta cała grupa, razem z powłoką, która nią kieruje; przy -1 bez wywołującego).
+- Zabezpieczenia: jedno uruchomienie ma najwyżej 12 procesów z 16; po końcu programu z powłoki NaszOS Ctrl+C zabija pozostawione zadania w tle; podrobiona ramka sygnału kończy tylko program.
+- Sprawdzone w QEMU bez okna (tryb tekstowy i Terminal na pulpicie): Ctrl+C dla `sleep`, `sleep | cat`, `while :; do :; done`, pętli w Lua, `yes >/dev/null`, `cat`, `trap ... INT`; `kill`, `kill -9`, `trap ... TERM`; bomba `f(){ f|f; }; f` (kończy się komunikatami „can't fork”, system działa); `ltest zle` (złe wskaźniki, limit procesów, własna obsługa sygnału) i `ltest ramka`; dwa przebiegi testów – pamięć bez zmian.
+- Testy: `tools/lua/test/kill`, `odpornosc`; `ltest` trzeba przebudować (`.\tools\test\linux\build.ps1`).
+- Nie ma: sterowania zadaniami (Ctrl+Z, `fg`, `bg`), SIGCHLD przy końcu dziecka poza `wait`, Ctrl+C dla programów NaszOS (`int 0x80`). Bomba w tle (`f(){ f|f& }; f`) nie była sprawdzana.

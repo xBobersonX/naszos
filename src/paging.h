@@ -22,6 +22,9 @@ void paging_switch(uint64_t dir);          /* ladowanie CR3, gdy sie zmienia */
 
 uint64_t paging_new_dir(void);             /* 0 = brak pamieci */
 void paging_free_dir(uint64_t dir);        /* razem ze stronami programu */
+/* Kopia calej pamieci programu (fork); 0 = brak pamieci */
+uint64_t paging_clone_dir(uint64_t src);
+uint64_t paging_user_pages(uint64_t dir);  /* ile stron i tablic ma program */
 /* Mapuje wyzerowana strone pod adresem vaddr (w obszarze uzytkownika). 1 = OK */
 int paging_map_user(uint64_t dir, uint64_t vaddr);
 

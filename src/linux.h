@@ -17,6 +17,10 @@ int  linux_is_elf(const uint8_t *data, uint64_t size);
 int  linux_load(struct process *p, const uint8_t *data, uint64_t size,
                 const char *path, const char *args, uint64_t *entry, uint64_t *stack);
 void linux_cleanup(struct process *p);
+/* Tablica procesow (linux_proc.c) */
+int  linux_proc_start(struct process *p);   /* program z powloki; 0 = OK */
+void linux_proc_exit(struct process *p);
+void linux_proc_wait_group(int root);       /* czeka na pozostawione procesy */
 void linux_syscall(struct regs *r);       /* wolane z usermode.S */
 
 #endif

@@ -38,6 +38,33 @@ enter_user:
     xor %r15d, %r15d
     iretq
 
+/* void resume_user(const struct regs *r)
+ * Wraca do ring 3 ze wszystkimi rejestrami z ramki - start procesu po fork */
+.global resume_user
+resume_user:
+    cli
+    mov $0x23, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %rdi, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    add $16, %rsp
+    iretq
+
 /* Wejscie przez instrukcje "syscall" (programy linuksowe). Procesor zapisal
  * RIP w RCX i RFLAGS w R11, wylaczyl przerwania (MSR FMASK), ale stos to
  * nadal stos programu. Przechodzimy na stos kernela i budujemy taka sama

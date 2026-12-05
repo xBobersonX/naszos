@@ -1,5 +1,6 @@
 /* Maly program linuksowy bez libc (static-PIE) do testow warstwy linux.c.
  * Bez argumentow: sprawdza wywolania. "crash" / "kernel": celowe bledy.
+ * "zle": zle wskazniki, mnozenie procesow, sygnaly. "ramka": podrobiony sigreturn.
  * Budowanie: .\tools\test\linux\build.ps1  (wynik: linux-bin\ltest) */
 typedef unsigned long u64;
 
@@ -25,6 +26,71 @@ static void check(const char *name, int ok)
     else { fails++; put("BLAD: "); put(name); put("\n"); }
 }
 
+static volatile int got_signal;
+static void on_signal(int sig)
+{
+    got_signal = sig;
+    __asm__ volatile ("pxor %%xmm5, %%xmm5" : : : "xmm5");     /* ma wrocic po obsludze */
+}
+void restorer(void);
+__asm__(".global restorer\n.hidden restorer\nrestorer:\n mov $15, %rax\n syscall\n");
+
+#define K 0x100000                              /* adres w pamieci jadra */
+
+static void bad_things(void)
+{
+    int fds[2], st = 0;
+    check("pipe do jadra", sys(22, K, 0, 0) == -14);
+    check("pipe2 pod 0", sys(293, 0, 0, 0) == -14);
+    check("pipe", sys(22, fds, 0, 0) == 0);
+    check("write z jadra do potoku", sys(1, fds[1], K, 16) == -14);
+    check("write", sys(1, fds[1], "abc", 3) == 3);
+    check("read z potoku do jadra", sys(0, fds[0], K, 3) == -14);
+    check("sigaction z jadra", sys6(13, 2, K, 0, 8, 0, 0) == -14);
+    check("sigaction do jadra", sys6(13, 2, 0, K, 8, 0, 0) == -14);
+    check("sigprocmask z jadra", sys6(14, 0, K, 0, 8, 0, 0) == -14);
+    check("sigprocmask do jadra", sys6(14, 0, 0, K, 8, 0, 0) == -14);
+    check("sigsuspend z jadra", sys(130, K, 8, 0) == -14);
+    check("execve z jadra", sys(59, K, 0, 0) == -14);
+    check("execve argv z jadra", sys(59, "/programy/ltest", K, 0) == -14);
+    check("wait4 do jadra", sys6(61, -1, K, 0, 0, 0, 0) == -14);
+    check("kill nieznany", sys(62, 12345, 15, 0) == -3);
+    check("kill zly numer", sys(62, 12345, 99, 0) == -22);
+
+    /* Mnozenie procesow: dzieci czekaja w nieskonczonosc, az zabraknie miejsc */
+    long n = 0, r;
+    for (;;) {
+        r = sys(57, 0, 0, 0);
+        if (r == 0)
+            for (;;)
+                ;                               /* petla bez wywolan systemowych */
+        if (r < 0)
+            break;
+        n++;
+    }
+    check("fork konczy sie EAGAIN", r == -11 && n >= 5 && n < 16);
+    check("kill -1", sys(62, -1, 9, 0) == 0);
+    long reaped = 0;
+    while (sys6(61, -1, (long)&st, 0, 0, 0, 0) > 0)
+        reaped += st == 9;
+    check("wszystkie dzieci zabite i odebrane", reaped == n);
+
+    /* Wlasna obsluga sygnalu i powrot z niej */
+    struct { void (*handler)(int); u64 flags; void (*rest)(void); u64 mask; } act =
+        { 0, 0x04000000, 0, 0 };
+    act.handler = on_signal;            /* w czasie dzialania: nie ma relokacji */
+    act.rest = restorer;
+    check("sigaction", sys6(13, 10, (long)&act, 0, 8, 0, 0) == 0);
+    u64 before = 0x1122334455667788ul, after = 0;
+    long pid = sys(39, 0, 0, 0), res;
+    __asm__ volatile ("movq %2, %%xmm5; mov $62, %%eax; syscall; movq %%xmm5, %1"
+                      : "=&a"(res), "=r"(after) : "r"(before), "D"(pid), "S"(10l)
+                      : "rcx", "r11", "xmm5", "memory");
+    check("obsluga sygnalu", res == 0 && got_signal == 10 && after == before);
+    put(fails ? "zle: BLEDY\n" : "zle: WSZYSTKO OK\n");
+    sys(60, fails, 0, 0);
+}
+
 __asm__(".global _start\n_start:\n mov %rsp, %rdi\n and $-16, %rsp\n call lmain\n");
 
 void lmain(u64 *sp)
@@ -43,6 +109,14 @@ void lmain(u64 *sp)
         check("fs na jadro", sys(158, 0x1002, 0x8000000000000000ul, 0) == -1);
         put(fails ? "jadro: BLEDY\n" : "jadro chronione, teraz czytam je wprost...\n");
         (void)*(volatile int *)0x100000;
+    }
+    if (argc > 1 && argv[1][0] == 'z')
+        bad_things();
+    if (argc > 1 && argv[1][0] == 'r') {            /* podrobiona ramka */
+        put("sigreturn bez sygnalu...\n");
+        sys(15, 0, 0, 0);
+        put("BLAD: program przezyl\n");
+        sys(60, 1, 0, 0);
     }
     char **e = envp;
     while (*e) e++;

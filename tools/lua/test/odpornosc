@@ -1,0 +1,4 @@
+ltest ramka >/dev/null; echo R1 $?
+ltest ok >/dev/null; echo R2 $?
+# na koncu: "kill -1" w tescie zabija tez te powloke
+ltest zle

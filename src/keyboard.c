@@ -164,6 +164,24 @@ int keyboard_poll(void)
     return key;
 }
 
+int keyboard_take_ctrl_c(void)
+{
+    if (con_cur->has_input) {
+        for (unsigned i = con_cur->in_tail; i != con_cur->in_head; i = (i + 1) % 64)
+            if (con_cur->input[i] == KEY_CTRL('c')) {
+                con_cur->in_tail = (i + 1) % 64;
+                return 1;
+            }
+        return 0;
+    }
+    for (uint32_t i = tail; i != head; i = (i + 1) % BUF_SIZE)
+        if (buf[i] == KEY_CTRL('c')) {
+            tail = (i + 1) % BUF_SIZE;
+            return 1;
+        }
+    return 0;
+}
+
 int keyboard_getkey(void)
 {
     int key;

@@ -166,5 +166,5 @@ void isr_handler(struct regs *r)
     /* Tykniecie zegara w trakcie programu: mozna oddac procesor innym
      * zadaniom, nawet jesli program sam tego nie robi (petla bez konca) */
     if (r->int_no == IRQ_BASE && from_user)
-        process_tick();
+        process_tick(r);
 }

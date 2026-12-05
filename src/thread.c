@@ -8,7 +8,7 @@
 #include "gdt.h"
 #include "paging.h"
 
-#define MAX_THREADS 12              /* glowne + strona + fetch + watki obrazkow (2 paczki po 3) */
+#define MAX_THREADS 28              /* glowne + strona + fetch + watki obrazkow (2 paczki po 3) */
 #define STACK_SIZE  (256 * 1024)       /* rekurencyjny uklad stron i CSS potrzebuja miejsca */
 #define TIME_SLICE  2               /* tykniec zegara dla programu, zanim odda procesor */
 
@@ -117,6 +117,11 @@ void thread_set_fs_base(uint64_t base)
     threads[current].fs_base = base;
     write_fs_base(base);
     irq_restore(flags);
+}
+
+uint64_t thread_fs_base(void)
+{
+    return threads[current].fs_base;
 }
 
 void thread_yield(void)

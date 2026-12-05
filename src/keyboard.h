@@ -21,6 +21,8 @@ enum {
 
 void keyboard_init(void);
 void keyboard_push(int key);    /* dla innych sterownikow (np. myszy) - tylko z przerwania */
+/* Czy w kolejce biezacej konsoli czeka Ctrl+C; zdejmuje go razem z tym, co przed nim */
+int keyboard_take_ctrl_c(void);
 int  keyboard_poll(void);       /* znak ASCII, KEY_* albo -1, gdy bufor pusty */
 int  keyboard_getkey(void);     /* czeka na klawisz */
 

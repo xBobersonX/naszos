@@ -9,6 +9,7 @@
 #include "process.h"
 #include "process_int.h"
 #include "linux.h"
+#include "linux_signal.h"
 #include "paging.h"
 #include "thread.h"
 #include "idt.h"
@@ -35,8 +36,6 @@ enum {
 };
 
 extern void enter_user(uint64_t entry, uint64_t stack);
-extern int kjmp_set(uint64_t *buf);
-extern void kjmp_go(uint64_t *buf, int value) __attribute__((noreturn));
 
 /* ---------- ELF ---------- */
 
@@ -140,6 +139,8 @@ int process_run_args(const char *path, const char *args, const char **error)
     int err;
     if (linux_is_elf((const uint8_t *)f->data, f->size)) {
         err = linux_load(p, (const uint8_t *)f->data, f->size, path, args, &entry, &stack);
+        if (!err)
+            err = linux_proc_start(p);
     } else {
         err = load_elf(p, (const uint8_t *)f->data, f->size, &entry);
         for (uint64_t page = STACK_BOTTOM; !err && page < USER_END; page += PAGE_SIZE)
@@ -158,17 +159,29 @@ int process_run_args(const char *path, const char *args, const char **error)
     /* Koniec programu (albo blad ladowania) - sprzatamy */
     __asm__ volatile ("sti");
     p = thread_process();
+    int root = p->root;
+    const char *text = err ? error_text(err) : p->error;
+    int code = process_destroy();
+    if (root)
+        linux_proc_wait_group(root);
+    free_canvas(con_cur);
+    *error = text;
+    return err ? err : code;
+}
+
+/* Sprzata po programie biezacego zadania (takze po procesie z fork) */
+int process_destroy(void)
+{
+    __asm__ volatile ("sti");
+    struct process *p = thread_process();
+    int code = p->exit_code;
     thread_set_user_kernel_stack(0);
     thread_set_fs_base(0);
+    if (p->pid)
+        linux_proc_exit(p);
     linux_cleanup(p);
     thread_set_address_space(0, 0);
     paging_free_dir(p->dir);
-    free_canvas(con_cur);
-    int code = err ? err : p->exit_code;
-    if (err)
-        *error = error_text(err);
-    else
-        *error = p->error;
     kfree(p);
     return code;
 }
@@ -200,10 +213,15 @@ void process_fault(struct regs *r, const char *what)
 }
 
 /* Z przerwania zegara, gdy przerwany zostal program */
-void process_tick(void)
+void process_tick(struct regs *r)
 {
     if (con_cur->closed)                 /* okno programu zamkniete - konczymy go */
         process_finish(PROCESS_KILLED, 0);
+    struct process *p = thread_process();
+    if (p)
+        p->cpu_ticks++;
+    if (p && p->lx)                      /* Ctrl+C i kill w petli bez wywolan */
+        linux_signal_deliver(p, r, -1);
     thread_preempt();
 }
 

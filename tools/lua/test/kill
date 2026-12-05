@@ -1,0 +1,9 @@
+sleep 100 &
+kill $!; wait $!; echo K1 $?
+sleep 100 &
+kill -9 $!; wait $!; echo K2 $?
+kill 999 2>/dev/null; echo K3 $?
+sh -c 'trap "echo zlapany; exit 7" TERM; kill $$; echo zle'; echo K4 $?
+sh -c 'trap "" TERM; kill $$; echo K5 ignor'
+yes | head -n 1 >/dev/null; echo K6 $?
+echo KONIEC

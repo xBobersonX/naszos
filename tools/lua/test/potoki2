@@ -1,0 +1,13 @@
+echo ala > a.txt
+echo x-lua | lua -e 'print("T7 " .. io.read())'
+lua -e 'for i=1,100000 do print(i) end' | tail -n 1
+false | true; echo T8 $?
+true | false; echo T9 $?
+seq 100000 | head -n 1; echo T10 $?
+cat <<K | grep xx
+T11 xx
+inne
+K
+for i in 1 2 3; do echo p$i; done | wc -l
+rm a.txt b.log
+echo KONIEC

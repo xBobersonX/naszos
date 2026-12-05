@@ -1,0 +1,33 @@
+-- Test funkcji Lua pod NaszOS (nie trafia do /programy)
+print("print: OK", _VERSION, 7 // 2, 2 ^ 0.5)
+local t0 = os.time()
+print("os.time", t0, os.date("%Y-%m-%d %H:%M"))
+math.randomseed()
+local a = {}
+for i = 1, 5 do a[i] = math.random(1, 1000) end
+print("random", table.concat(a, " "))
+local f = assert(io.open("t.txt", "w"))
+f:write("ala\n", "ma kota\n", 123, "\n")
+f:close()
+f = assert(io.open("t.txt", "r+"))
+print("read l", f:read("l"))
+print("seek", f:seek("set", 0), f:read(3))
+f:seek("end")
+f:write("dopisek\n")
+f:close()
+f = assert(io.open("t.txt", "a"))
+f:write("koniec\n")
+f:close()
+for l in io.lines("t.txt") do io.write(l, "|") end
+print()
+print("brak pliku:", io.open("/nie/ma"))
+print("remove", os.remove("t.txt"), io.open("t.txt"))
+local c = os.clock()
+local s = 0
+for i = 1, 2000000 do s = s + i end
+print("clock", os.clock() - c > 0, s)
+local ok, e = pcall(function() local x = {} local i = 0 while true do i = i + 1 x[i] = string.rep("x", 1000000) .. i end end)
+print("pamiec:", ok, e)
+x = nil collectgarbage()
+io.write("imie? ") print("czesc " .. io.read())
+io.write("liczba? ") print("razy dwa", io.read("n") * 2)

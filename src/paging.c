@@ -116,6 +116,62 @@ void paging_free_dir(uint64_t dir)
     pmm_free(dir);
 }
 
+static uint64_t count_table(const uint64_t *table, int level)
+{
+    uint64_t n = 1;
+    for (int i = 0; i < 512; i++)
+        if (table[i] & PTE_PRESENT)
+            n += level > 1 ? count_table(table_of(table[i]), level - 1) : 1;
+    return n;
+}
+
+uint64_t paging_user_pages(uint64_t dir)
+{
+    uint64_t e = ((uint64_t *)(uintptr_t)dir)[pml4_index(USER_BASE)];
+    return e & PTE_PRESENT ? count_table(table_of(e), 3) + 1 : 1;
+}
+
+/* Kopiuje tablice poziomu "level" razem ze stronami; 0 = brak pamieci
+ * (czesciowa kopie zwalnia wolajacy przez paging_free_dir) */
+static int clone_table(uint64_t *dst, const uint64_t *src, int level)
+{
+    for (int i = 0; i < 512; i++) {
+        if (!(src[i] & PTE_PRESENT))
+            continue;
+        uint64_t frame = zeroed_frame();
+        if (!frame)
+            return 0;
+        dst[i] = frame | (src[i] & ~PTE_ADDR);
+        if (level > 0) {
+            if (!clone_table(table_of(dst[i]), table_of(src[i]), level - 1))
+                return 0;
+        } else {
+            memcpy((void *)(uintptr_t)frame, table_of(src[i]), PAGE_SIZE);
+        }
+    }
+    return 1;
+}
+
+uint64_t paging_clone_dir(uint64_t src)
+{
+    uint64_t dir = paging_new_dir();
+    if (!dir)
+        return 0;
+    unsigned top = pml4_index(USER_BASE);
+    uint64_t *to = (uint64_t *)(uintptr_t)dir;
+    const uint64_t *from = (const uint64_t *)(uintptr_t)src;
+    if (!(from[top] & PTE_PRESENT))
+        return dir;
+    uint64_t frame = zeroed_frame();
+    if (frame) {
+        to[top] = frame | (from[top] & ~PTE_ADDR);
+        if (clone_table(table_of(to[top]), table_of(from[top]), 2))
+            return dir;
+    }
+    paging_free_dir(dir);
+    return 0;
+}
+
 /* Zwraca tablice nastepnego poziomu dla wpisu table[idx], w razie potrzeby
  * tworzac ja (create = 1). 0 = brak / brak pamieci. */
 static uint64_t *next_table(uint64_t *table, unsigned idx, int create)
